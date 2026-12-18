@@ -1,22 +1,3 @@
-"""
-pinata_discord.py — keeps one Discord message per webhook showing the current Pinata Tracker image.
-
-How it works
-  * A background thread wakes every few seconds and asks the API for the current counts.
-  * It draws the tracker image (pinata_image.py). If the picture is identical to the last one sent, nothing happens.
-  * If it changed, the existing webhook message is edited in place with the new image (no new messages).
-    The message ID is remembered in a small JSON file so a restart edits the same message again.
-
-Environment variables (set on Railway)
-  PINATA_WEBHOOK_URLS         one or more Discord webhook URLs, comma-separated. Each gets the same image.
-  PINATA_WEBHOOK_STATE_PATH   where message IDs are remembered (default pinata_webhook_messages.json).
-                              Put this on a Railway volume if you want it to survive redeploys.
-  PINATA_IMAGE_SCALE          image scale factor (default 4 -> 696x560).
-  PINATA_BOT_TOKEN            your Discord bot's token. Used only to LOOK AT the channel on startup, so that after an
-                              API restart the existing image message is found and edited instead of posting a second
-                              one (it also deletes older duplicates). The bot must be able to read the channel and
-                              manage messages in it. If not set, the API falls back to the saved message ID only.
-"""
 import hashlib
 import json
 import os
@@ -27,7 +8,11 @@ import requests
 
 from pinata_image import render_pinata_image
 
-WEBHOOK_URLS = [u.strip() for u in os.environ.get("PINATA_WEBHOOK_URLS", "").split(",") if u.strip()]
+def _split_urls(value):
+    return [u.strip() for u in (value or "").split(",") if u.strip()]
+
+
+WEBHOOK_URLS = _split_urls(os.environ.get("PINATA_WEBHOOK_URLS", ""))
 STATE_PATH = (os.environ.get("PINATA_WEBHOOK_STATE_PATH")
               or os.path.join("/data" if os.path.isdir("/data") and os.access("/data", os.W_OK) else ".",
                               "pinata_webhook_messages.json"))
@@ -35,10 +20,10 @@ IMAGE_SCALE = int(os.environ.get("PINATA_IMAGE_SCALE", "4"))
 BOT_TOKEN = os.environ.get("PINATA_BOT_TOKEN", "").strip()
 DISCORD_API = os.environ.get("PINATA_DISCORD_API", "https://discord.com/api/v10").rstrip("/")
 IMAGE_FILENAME = "pinata_tracker.png"
-LOOKBACK_MESSAGES = 50  # how far back to search the channel for an existing image message
+LOOKBACK_MESSAGES = 50
 
-CHECK_EVERY_SECONDS = 3      # how often to look for a change
-MIN_SECONDS_BETWEEN_EDITS = 5  # never edit a message more often than this (Discord rate limits)
+CHECK_EVERY_SECONDS = 3
+MIN_SECONDS_BETWEEN_EDITS = 5
 
 
 def _load_ids():
@@ -58,7 +43,6 @@ def _save_ids(ids):
 
 
 def _request(method, url, png):
-    """Send/edit a message carrying the image. Retries once if Discord says slow down."""
     for attempt in range(2):
         resp = requests.request(
             method, url,
@@ -78,14 +62,10 @@ def _request(method, url, png):
 
 
 def _find_existing(webhook_url):
-    """
-    Look in the webhook's channel for image messages this webhook already posted.
-    Returns the newest one's ID (and deletes older duplicates), or None if there isn't one / can't look.
-    """
     if not BOT_TOKEN:
         return None
     try:
-        info = requests.get(webhook_url, timeout=15)          # webhook URL alone is enough to read its own info
+        info = requests.get(webhook_url, timeout=15)
         info.raise_for_status()
         hook = info.json()
         webhook_id, channel_id = hook["id"], hook["channel_id"]
@@ -101,7 +81,7 @@ def _find_existing(webhook_url):
                 and any(a.get("filename") == IMAGE_FILENAME for a in m.get("attachments", []))]
         if not mine:
             return None
-        mine.sort(key=lambda m: int(m["id"]), reverse=True)    # newest first
+        mine.sort(key=lambda m: int(m["id"]), reverse=True)
         for dupe in mine[1:]:
             requests.delete(f"{DISCORD_API}/channels/{channel_id}/messages/{dupe['id']}", headers=headers, timeout=15)
         if len(mine) > 1:
@@ -113,7 +93,6 @@ def _find_existing(webhook_url):
 
 
 def _push(webhook_url, png, ids):
-    """Edit the existing message (remembered or found in the channel), or post a fresh one if there is none."""
     message_id = ids.get(webhook_url)
     if not message_id:
         message_id = _find_existing(webhook_url)
@@ -149,8 +128,7 @@ def _push(webhook_url, png, ids):
     return False
 
 
-def _loop(get_realms):
-    ids = _load_ids()
+def _loop(get_realms, webhook_urls, ids):
     last_hash = None
     last_sent = 0.0
     while True:
@@ -161,27 +139,34 @@ def _loop(get_realms):
             digest = hashlib.sha256(png).hexdigest()
             if digest == last_hash or time.time() - last_sent < MIN_SECONDS_BETWEEN_EDITS:
                 continue
-            ok = all([_push(url, png, ids) for url in WEBHOOK_URLS])  # list, not generator: try every webhook
+            ok = all([_push(url, png, ids) for url in webhook_urls])
             if ok:
                 last_hash, last_sent = digest, time.time()
             else:
-                last_sent = time.time()  # back off a little, retry next cycle
+                last_sent = time.time()
         except Exception as e:
             print(f"[PinataDiscord] Update loop error: {e}")
 
 
-def start(get_realms):
-    """
-    get_realms() must return ([(realm_name, count_or_None, stale_bool), ...], maintenance_bool).
-    Does nothing (and says so) if no webhook is configured.
-    """
-    if not WEBHOOK_URLS:
-        print("[PinataDiscord] PINATA_WEBHOOK_URLS not set — Discord image updates are off")
+def start(snapshots, default_server_id=None):
+    targets = {}
+    for server_id, get_realms in snapshots.items():
+        urls = _split_urls(os.environ.get(f"PINATA_WEBHOOK_URLS_{server_id.upper()}", ""))
+        if not urls and server_id == default_server_id:
+            urls = WEBHOOK_URLS
+        if urls:
+            targets[server_id] = (get_realms, urls)
+    if not targets:
+        print("[PinataDiscord] No webhook URLs set (PINATA_WEBHOOK_URLS or PINATA_WEBHOOK_URLS_<SERVER>) — Discord image updates are off")
         return None
     if not BOT_TOKEN:
         print("[PinataDiscord] PINATA_BOT_TOKEN not set — after a restart a new image message may be posted "
               "if the saved message ID was lost")
-    t = threading.Thread(target=_loop, args=(get_realms,), daemon=True, name="pinata-discord")
-    t.start()
-    print(f"[PinataDiscord] Started — updating {len(WEBHOOK_URLS)} webhook message(s)")
-    return t
+    ids = _load_ids()
+    threads = []
+    for server_id, (get_realms, urls) in targets.items():
+        t = threading.Thread(target=_loop, args=(get_realms, urls, ids), daemon=True, name=f"pinata-discord-{server_id}")
+        t.start()
+        threads.append(t)
+        print(f"[PinataDiscord] Started for {server_id} — updating {len(urls)} webhook message(s)")
+    return threads
