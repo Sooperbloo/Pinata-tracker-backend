@@ -4,12 +4,11 @@ import os
 
 from PIL import Image, ImageDraw, ImageFont
 
-NATIVE_W, NATIVE_H = 174, 140
+NATIVE_W, NATIVE_H = 174, 119
 BAR_X0, BAR_W, BAR_H = 12, 154, 9
 TEXT_X = 12
-TITLE_Y = 9
-ROW_TEXT_Y = (30, 63, 96)
-ROW_BAR_Y = (51, 84, 117)
+ROW_TEXT_Y = (9, 42, 75)
+ROW_BAR_Y = (30, 63, 96)
 ROW_PITCH = 33
 
 BG_TOP, BG_BOTTOM = (37, 27, 43), (21, 14, 21)
@@ -125,8 +124,8 @@ def _rainbow(x, width):
     return (round(r * 255), round(g * 255), round(b * 255))
 
 
-def render_pinata_image(realms, scale=4, maintenance=False, title="Pinata Tracker"):
-    row_count = 2 if maintenance else max(1, min(len(realms), 3))
+def render_pinata_image(realms, scale=4, maintenance=False):
+    row_count = 1 if maintenance else max(1, min(len(realms), 3))
     native_h = NATIVE_H - (3 - row_count) * ROW_PITCH
     img = Image.new("RGB", (NATIVE_W, native_h), BG_TOP)
     d = ImageDraw.Draw(img)
@@ -138,15 +137,12 @@ def render_pinata_image(realms, scale=4, maintenance=False, title="Pinata Tracke
 
     d.rectangle([3, 3, 170, native_h - 3], outline=BORDER, width=2)
 
-    title_start, label_start, minimum = _sizes()
+    _, label_start, minimum = _sizes()
     texts = []
 
-    title_size = fit_size(title, BAR_W, title_start, minimum, scale)
-    texts.append((TEXT_X, TITLE_Y, [(title, TEXT)], title_size))
-
     if maintenance:
-        texts.append((TEXT_X, 33, [("Under Maintenance", MAINT_RED)], title_size))
-        texts.append((TEXT_X, 57, [("Check back soon", MAINT_GREY)], title_size))
+        texts.append((TEXT_X, ROW_TEXT_Y[0], [("Under Maintenance", MAINT_RED)], label_start))
+        texts.append((TEXT_X, ROW_BAR_Y[0], [("Check back soon", MAINT_GREY)], label_start))
         realms = []
 
     label_size = label_start
