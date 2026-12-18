@@ -5,7 +5,7 @@ import os
 from PIL import Image, ImageDraw, ImageFont
 
 NATIVE_W, NATIVE_H = 174, 140
-BAR_X0, BAR_W, BAR_H = 12, 150, 9
+BAR_X0, BAR_W, BAR_H = 12, 154, 9
 TEXT_X = 12
 TITLE_Y = 9
 ROW_TEXT_Y = (30, 63, 96)
