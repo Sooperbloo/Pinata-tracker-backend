@@ -22,11 +22,18 @@ ALLOWED_ADMIN_IPS = {
     ip.strip() for ip in os.environ.get("ALLOWED_ADMIN_IPS", "").split(",") if ip.strip()
 }
 DEFAULT_SERVERS = {
-    "mysticmc": {"name": "MysticMC", "realms": ["MysticMC"], "max": 175},
+    "mysticmc": {"name": "MysticMC", "realms": ["MysticMC"], "max": 175, "poll_seconds": 1},
 }
 
 
 SERVERS_FILE_PATH = _data_path("SERVERS_FILE_PATH", "pinata_servers.json")
+
+
+def _clamp_poll(value):
+    try:
+        return max(1, min(60, int(value)))
+    except (TypeError, ValueError):
+        return 1
 
 
 def _parse_servers(parsed):
@@ -40,6 +47,7 @@ def _parse_servers(parsed):
             "name": str(cfg.get("name", server_id)),
             "realms": realms,
             "max": max_count,
+            "poll_seconds": _clamp_poll(cfg.get("poll_seconds", 1)),
         }
     return servers
 
@@ -58,18 +66,7 @@ def _load_servers():
     if not raw:
         return {sid: {**cfg, "realms": list(cfg["realms"])} for sid, cfg in DEFAULT_SERVERS.items()}
     try:
-        parsed = json.loads(raw)
-        servers = {}
-        for server_id, cfg in parsed.items():
-            realms = [str(r) for r in cfg.get("realms", [])]
-            max_count = int(cfg.get("max", 100))
-            if not realms or max_count <= 0:
-                raise ValueError(f"server {server_id!r} needs realms and a positive max")
-            servers[str(server_id).lower()] = {
-                "name": str(cfg.get("name", server_id)),
-                "realms": realms,
-                "max": max_count,
-            }
+        servers = _parse_servers(json.loads(raw))
         return servers or {sid: {**cfg, "realms": list(cfg["realms"])} for sid, cfg in DEFAULT_SERVERS.items()}
     except (ValueError, TypeError, AttributeError) as e:
         print(f"[Pinata] PINATA_SERVERS is invalid, using defaults: {e}")
@@ -746,20 +743,7 @@ def party_status():
     server_id = _requested_server()
     if server_id is None:
         return jsonify({"error": "unknown server"}), 404
-    out = {}
-    for key, entry in _party_state.items():
-        if _server_of(key) != server_id:
-            continue
-        realm = _realm_of(key)
-        stale = (now - entry["updated_at"]) > PARTY_STALE_AFTER_SECONDS
-        if entry["active"] and (now - entry.get("changed_at", now)) > PARTY_FROZEN_AFTER_SECONDS:
-            stale = True
-        out[realm] = {
-            "active": entry["active"] and not stale,
-            "llama_hits": entry["llama_hits"] if not stale else [],
-            "countdown": entry["countdown"] if not stale else None,
-        }
-    return jsonify(out)
+    return jsonify(_party_for(server_id, now))
 
 
 _test_overrides = {}
@@ -782,6 +766,38 @@ def _effective_state(now=None):
     return out
 
 
+def _counts_for(server_id, now):
+    out = {}
+    for key, entry in _effective_state(now).items():
+        if _server_of(key) != server_id:
+            continue
+        updated_at = entry["updated_at"]
+        out[_realm_of(key)] = {
+            "count": entry["count"],
+            "updated_at": updated_at,
+            "stale": (updated_at is None) or (now - updated_at > STALE_AFTER_SECONDS),
+            "reporter": entry["reporter"],
+            "max": SERVERS[server_id]["max"],
+        }
+    return out
+
+
+def _party_for(server_id, now):
+    out = {}
+    for key, entry in _party_state.items():
+        if _server_of(key) != server_id:
+            continue
+        stale = (now - entry["updated_at"]) > PARTY_STALE_AFTER_SECONDS
+        if entry["active"] and (now - entry.get("changed_at", now)) > PARTY_FROZEN_AFTER_SECONDS:
+            stale = True
+        out[_realm_of(key)] = {
+            "active": entry["active"] and not stale,
+            "llama_hits": entry["llama_hits"] if not stale else [],
+            "countdown": entry["countdown"] if not stale else None,
+        }
+    return out
+
+
 @app.route("/counts", methods=["GET"])
 def counts():
     now = time.time()
@@ -789,20 +805,31 @@ def counts():
     if server_id is None:
         return jsonify({"error": "unknown server"}), 404
     with _lock:
-        out = {}
-        for key, entry in _effective_state(now).items():
-            if _server_of(key) != server_id:
-                continue
-            realm = _realm_of(key)
-            updated_at = entry["updated_at"]
-            out[realm] = {
-                "count": entry["count"],
-                "updated_at": updated_at,
-                "stale": (updated_at is None) or (now - updated_at > STALE_AFTER_SECONDS),
-                "reporter": entry["reporter"],
-                "max": SERVERS[server_id]["max"],
-            }
-    return jsonify(out)
+        return jsonify(_counts_for(server_id, now))
+
+
+@app.route("/state", methods=["GET"])
+def state():
+    now = time.time()
+    server_id = _requested_server()
+    if server_id is None:
+        return jsonify({"error": "unknown server"}), 404
+    provided_key = request.headers.get("X-Api-Key")
+    unlocked = now < _global_unlock_until
+    if not unlocked:
+        expiry = _unlocked_keys.get(provided_key)
+        unlocked = bool(expiry and now < expiry)
+    with _lock:
+        body = {
+            "server": server_id,
+            "max": SERVERS[server_id]["max"],
+            "poll_seconds": SERVERS[server_id].get("poll_seconds", 1),
+            "maintenance": _maintenance,
+            "unlocked": unlocked,
+            "counts": _counts_for(server_id, now),
+            "party": _party_for(server_id, now),
+        }
+    return jsonify(body)
 
 
 def _validate_server_id(value):
@@ -823,11 +850,22 @@ def _validate_max(value):
     return max_count if 1 <= max_count <= 100000 else None
 
 
+def _validate_poll(value):
+    if isinstance(value, bool):
+        return None
+    try:
+        seconds = int(value)
+    except (TypeError, ValueError):
+        return None
+    return seconds if 1 <= seconds <= 60 else None
+
+
 def _server_view(server_id, cfg):
     return {
         "name": cfg["name"],
         "realms": list(cfg["realms"]),
         "max": cfg["max"],
+        "poll_seconds": cfg.get("poll_seconds", 1),
         "default": server_id == DEFAULT_SERVER_ID,
     }
 
@@ -863,11 +901,19 @@ def admin_servers_update():
         if not new_name:
             return jsonify({"error": "name cannot be empty"}), 400
 
+    new_poll = None
+    if "poll_seconds" in data:
+        new_poll = _validate_poll(data.get("poll_seconds"))
+        if new_poll is None:
+            return jsonify({"error": "poll_seconds must be a whole number between 1 and 60"}), 400
+
     clamped = []
     with _lock:
         cfg = SERVERS[server_id]
         if new_name is not None:
             cfg["name"] = new_name
+        if new_poll is not None:
+            cfg["poll_seconds"] = new_poll
         if new_max is not None:
             cfg["max"] = new_max
             for key in REALMS:
@@ -884,7 +930,7 @@ def admin_servers_update():
                 _save_state_to_disk()
         _save_servers()
         view = _server_view(server_id, cfg)
-    print(f"[Pinata] ADMIN: updated server {server_id}: name={view['name']!r} max={view['max']} clamped={clamped}")
+    print(f"[Pinata] ADMIN: updated server {server_id}: name={view['name']!r} max={view['max']} poll={view['poll_seconds']}s clamped={clamped}")
     return jsonify({"ok": True, "server": server_id, **view, "clamped_realms": clamped})
 
 
@@ -903,6 +949,10 @@ def admin_servers_add():
     if max_count is None:
         return jsonify({"error": "max must be a whole number between 1 and 100000"}), 400
 
+    poll_seconds = _validate_poll(data.get("poll_seconds", 5))
+    if poll_seconds is None:
+        return jsonify({"error": "poll_seconds must be a whole number between 1 and 60"}), 400
+
     raw_realms = data.get("realms")
     if isinstance(raw_realms, str):
         raw_realms = raw_realms.split(",")
@@ -916,7 +966,7 @@ def admin_servers_add():
         fallback = name.replace(":", "")[:32].strip() or server_id
         realms = [fallback]
     with _lock:
-        SERVERS[server_id] = {"name": name, "realms": realms, "max": max_count}
+        SERVERS[server_id] = {"name": name, "realms": realms, "max": max_count, "poll_seconds": poll_seconds}
         _register_server_keys(server_id)
         _save_servers()
         view = _server_view(server_id, SERVERS[server_id])
@@ -1390,8 +1440,10 @@ ADMIN_PANEL_HTML = r"""<!DOCTYPE html>
         <div><label>Server id</label><input id="newId" placeholder="cryomc"></div>
         <div><label>Display name</label><input id="newName" placeholder="CryoMC"></div>
       </div>
-      <label>Max pinata count</label>
-      <input id="newMax" type="number" min="1" value="100">
+      <div class="split">
+        <div><label>Max pinata count</label><input id="newMax" type="number" min="1" value="100"></div>
+        <div><label>Mods check every (seconds)</label><input id="newPoll" type="number" min="1" max="60" value="5"></div>
+      </div>
       <div class="row"><button class="btn" onclick="addServer()">Add server</button></div>
     </div>
   </section>
@@ -1572,6 +1624,7 @@ async function loadServers() {
       '<span class="tag">' + esc(id) + '</span></h2>' +
       '<label>Display name</label><input id="n_' + esc(id) + '" value="' + esc(s.name) + '">' +
       '<label>Max pinata count</label><input id="m_' + esc(id) + '" type="number" min="1" value="' + s.max + '">' +
+      '<label>Mods check every (seconds)</label><input id="p_' + esc(id) + '" type="number" min="1" max="60" value="' + s.poll_seconds + '">' +
       '<div class="row tight"><button class="btn" onclick="saveServer(\'' + esc(id) + '\')">Save</button>' +
       (s.default ? '' : '<button class="btn danger" onclick="removeServer(\'' + esc(id) + '\')">Remove</button>') +
       '</div></div>';
@@ -1602,7 +1655,7 @@ async function loadLive() {
       '<span class="tag ' + (stale ? 'bad' : 'good') + '">' + (stale ? 'no live data' : 'live') + '</span></h2>' +
       '<div class="big">' + count + ' <small>/ ' + max + '</small></div>' +
       '<div class="meter"><i class="' + barClass(pct) + '" style="width:' + pct + '%"></i></div>' +
-      '<div class="muted">' + (e && e.reporter ? 'Last report by ' + esc(e.reporter) : 'No reports yet') + '</div></div>';
+      '<div class="muted">' + (e && e.reporter ? 'Last report by ' + esc(e.reporter) : 'No reports yet') + ' · mods check every ' + servers[id].poll_seconds + 's</div></div>';
   }));
   $('liveGrid').innerHTML = cards.join('');
 }
@@ -1610,8 +1663,9 @@ async function loadLive() {
 async function saveServer(id) {
   const name = $('n_' + id).value.trim();
   const max = parseInt($('m_' + id).value, 10);
-  if (isNaN(max)) return toast('Enter a max count', true);
-  const d = await api('/admin/servers/update', 'POST', { server: id, name, max }, 'Saved ' + name);
+  const poll_seconds = parseInt($('p_' + id).value, 10);
+  if (isNaN(max) || isNaN(poll_seconds)) return toast('Enter a max count and check interval', true);
+  const d = await api('/admin/servers/update', 'POST', { server: id, name, max, poll_seconds }, 'Saved ' + name);
   if (d) { await loadServers(); loadLive(); }
 }
 
@@ -1619,8 +1673,9 @@ async function addServer() {
   const server = $('newId').value.trim().toLowerCase();
   const name = $('newName').value.trim();
   const max = parseInt($('newMax').value, 10);
-  if (!server || isNaN(max)) return toast('Server id and max are required', true);
-  const d = await api('/admin/servers/add', 'POST', { server, name, max }, 'Added ' + (name || server));
+  const poll_seconds = parseInt($('newPoll').value, 10);
+  if (!server || isNaN(max) || isNaN(poll_seconds)) return toast('Server id, max and check interval are required', true);
+  const d = await api('/admin/servers/add', 'POST', { server, name, max, poll_seconds }, 'Added ' + (name || server));
   if (d) {
     $('newId').value = ''; $('newName').value = '';
     await loadServers(); loadLive();
@@ -1760,7 +1815,7 @@ def latest_version():
 
 
     return jsonify({
-        "latest": os.environ.get("LATEST_MOD_VERSION", "2.2.0"),
+        "latest": os.environ.get("LATEST_MOD_VERSION", "2.0.0"),
         "message": os.environ.get("LATEST_MOD_VERSION_MESSAGE", ""),
     })
 
