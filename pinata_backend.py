@@ -25,7 +25,8 @@ ALLOWED_ADMIN_IPS = {
     ip.strip() for ip in os.environ.get("ALLOWED_ADMIN_IPS", "").split(",") if ip.strip()
 }
 DEFAULT_SERVERS = {
-    "mysticmc": {"name": "MysticMC", "realms": ["MysticMC"], "max": 175, "poll_seconds": 1},
+    "mysticmc": {"name": "MysticMC", "realms": ["MysticMC"], "max": 175, "poll_seconds": 1,
+                 "default_threshold": 166, "ping_update_at": 158, "ping_start_at": 174},
 }
 
 
@@ -39,6 +40,22 @@ def _clamp_poll(value):
         return 1
 
 
+def _default_levels(max_count):
+    return {
+        "default_threshold": max(1, min(max_count, -(-max_count * 95 // 100))),
+        "ping_update_at": max(1, min(max_count, -(-max_count * 90 // 100))),
+        "ping_start_at": max(1, min(max_count, -(-max_count * 99 // 100))),
+    }
+
+
+def _level_value(raw, fallback, max_count):
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return fallback
+    return max(1, min(max_count, value))
+
+
 def _parse_servers(parsed):
     servers = {}
     for server_id, cfg in parsed.items():
@@ -46,11 +63,15 @@ def _parse_servers(parsed):
         max_count = int(cfg.get("max", 100))
         if not realms or max_count <= 0:
             raise ValueError(f"server {server_id!r} needs realms and a positive max")
+        defaults = _default_levels(max_count)
         servers[str(server_id).lower()] = {
             "name": str(cfg.get("name", server_id)),
             "realms": realms,
             "max": max_count,
             "poll_seconds": _clamp_poll(cfg.get("poll_seconds", 1)),
+            "default_threshold": _level_value(cfg.get("default_threshold"), defaults["default_threshold"], max_count),
+            "ping_update_at": _level_value(cfg.get("ping_update_at"), defaults["ping_update_at"], max_count),
+            "ping_start_at": _level_value(cfg.get("ping_start_at"), defaults["ping_start_at"], max_count),
         }
     return servers
 
@@ -781,6 +802,9 @@ def _counts_for(server_id, now):
             "stale": (updated_at is None) or (now - updated_at > STALE_AFTER_SECONDS),
             "reporter": entry["reporter"],
             "max": SERVERS[server_id]["max"],
+            "default_threshold": SERVERS[server_id]["default_threshold"],
+            "ping_update_at": SERVERS[server_id]["ping_update_at"],
+            "ping_start_at": SERVERS[server_id]["ping_start_at"],
         }
     return out
 
@@ -827,6 +851,9 @@ def state():
             "server": server_id,
             "max": SERVERS[server_id]["max"],
             "poll_seconds": SERVERS[server_id].get("poll_seconds", 1),
+            "default_threshold": SERVERS[server_id]["default_threshold"],
+            "ping_update_at": SERVERS[server_id]["ping_update_at"],
+            "ping_start_at": SERVERS[server_id]["ping_start_at"],
             "maintenance": _maintenance,
             "unlocked": unlocked,
             "counts": _counts_for(server_id, now),
@@ -863,12 +890,30 @@ def _validate_poll(value):
     return seconds if 1 <= seconds <= 60 else None
 
 
+LEVEL_FIELDS = ("default_threshold", "ping_update_at", "ping_start_at")
+
+
+def _read_levels(data, max_count):
+    out = {}
+    for field in LEVEL_FIELDS:
+        if field not in data:
+            continue
+        value = _validate_max(data.get(field))
+        if value is None or value > max_count:
+            return None, f"{field} must be a whole number between 1 and {max_count}"
+        out[field] = value
+    return out, None
+
+
 def _server_view(server_id, cfg):
     return {
         "name": cfg["name"],
         "realms": list(cfg["realms"]),
         "max": cfg["max"],
         "poll_seconds": cfg.get("poll_seconds", 1),
+        "default_threshold": cfg["default_threshold"],
+        "ping_update_at": cfg["ping_update_at"],
+        "ping_start_at": cfg["ping_start_at"],
         "default": server_id == DEFAULT_SERVER_ID,
     }
 
@@ -910,15 +955,25 @@ def admin_servers_update():
         if new_poll is None:
             return jsonify({"error": "poll_seconds must be a whole number between 1 and 60"}), 400
 
+    with _lock:
+        effective_max = new_max if new_max is not None else SERVERS[server_id]["max"]
+    new_levels, level_error = _read_levels(data, effective_max)
+    if level_error:
+        return jsonify({"error": level_error}), 400
+
     clamped = []
     with _lock:
         cfg = SERVERS[server_id]
+        if new_levels:
+            cfg.update(new_levels)
         if new_name is not None:
             cfg["name"] = new_name
         if new_poll is not None:
             cfg["poll_seconds"] = new_poll
         if new_max is not None:
             cfg["max"] = new_max
+            for field in LEVEL_FIELDS:
+                cfg[field] = max(1, min(new_max, cfg[field]))
             for key in REALMS:
                 if _server_of(key) != server_id:
                     continue
@@ -933,7 +988,7 @@ def admin_servers_update():
                 _save_state_to_disk()
         _save_servers()
         view = _server_view(server_id, cfg)
-    print(f"[Pinata] ADMIN: updated server {server_id}: name={view['name']!r} max={view['max']} poll={view['poll_seconds']}s clamped={clamped}")
+    print(f"[Pinata] ADMIN: updated server {server_id}: name={view['name']!r} max={view['max']} poll={view['poll_seconds']}s default_threshold={view['default_threshold']} ping_update_at={view['ping_update_at']} ping_start_at={view['ping_start_at']} clamped={clamped}")
     return jsonify({"ok": True, "server": server_id, **view, "clamped_realms": clamped})
 
 
@@ -956,6 +1011,10 @@ def admin_servers_add():
     if poll_seconds is None:
         return jsonify({"error": "poll_seconds must be a whole number between 1 and 60"}), 400
 
+    new_levels, level_error = _read_levels(data, max_count)
+    if level_error:
+        return jsonify({"error": level_error}), 400
+
     raw_realms = data.get("realms")
     if isinstance(raw_realms, str):
         raw_realms = raw_realms.split(",")
@@ -969,7 +1028,8 @@ def admin_servers_add():
         fallback = name.replace(":", "")[:32].strip() or server_id
         realms = [fallback]
     with _lock:
-        SERVERS[server_id] = {"name": name, "realms": realms, "max": max_count, "poll_seconds": poll_seconds}
+        SERVERS[server_id] = {"name": name, "realms": realms, "max": max_count, "poll_seconds": poll_seconds,
+                              **_default_levels(max_count), **new_levels}
         _register_server_keys(server_id)
         _save_servers()
         view = _server_view(server_id, SERVERS[server_id])
@@ -1628,6 +1688,9 @@ async function loadServers() {
       '<label>Display name</label><input id="n_' + esc(id) + '" value="' + esc(s.name) + '">' +
       '<label>Max pinata count</label><input id="m_' + esc(id) + '" type="number" min="1" value="' + s.max + '">' +
       '<label>Mods check every (seconds)</label><input id="p_' + esc(id) + '" type="number" min="1" max="60" value="' + s.poll_seconds + '">' +
+      '<label>Mod default ping threshold (count)</label><input id="dt_' + esc(id) + '" type="number" min="1" max="' + s.max + '" value="' + s.default_threshold + '">' +
+      '<label>Discord vote party ping at (count)</label><input id="pu_' + esc(id) + '" type="number" min="1" max="' + s.max + '" value="' + s.ping_update_at + '">' +
+      '<label>Discord "pinata starting" ping at (count)</label><input id="ps_' + esc(id) + '" type="number" min="1" max="' + s.max + '" value="' + s.ping_start_at + '">' +
       '<div class="row tight"><button class="btn" onclick="saveServer(\'' + esc(id) + '\')">Save</button>' +
       (s.default ? '' : '<button class="btn danger" onclick="removeServer(\'' + esc(id) + '\')">Remove</button>') +
       '</div></div>';
@@ -1667,8 +1730,11 @@ async function saveServer(id) {
   const name = $('n_' + id).value.trim();
   const max = parseInt($('m_' + id).value, 10);
   const poll_seconds = parseInt($('p_' + id).value, 10);
-  if (isNaN(max) || isNaN(poll_seconds)) return toast('Enter a max count and check interval', true);
-  const d = await api('/admin/servers/update', 'POST', { server: id, name, max, poll_seconds }, 'Saved ' + name);
+  const default_threshold = parseInt($('dt_' + id).value, 10);
+  const ping_update_at = parseInt($('pu_' + id).value, 10);
+  const ping_start_at = parseInt($('ps_' + id).value, 10);
+  if (isNaN(max) || isNaN(poll_seconds) || isNaN(default_threshold) || isNaN(ping_update_at) || isNaN(ping_start_at)) return toast('Fill in every number field', true);
+  const d = await api('/admin/servers/update', 'POST', { server: id, name, max, poll_seconds, default_threshold, ping_update_at, ping_start_at }, 'Saved ' + name);
   if (d) { await loadServers(); loadLive(); }
 }
 
