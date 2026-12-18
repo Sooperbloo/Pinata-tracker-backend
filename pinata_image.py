@@ -79,6 +79,16 @@ def render_pinata_image(realms, scale=4, maintenance=False, title="Pinata Tracke
         d.text((TEXT_X, 57), "Check back soon", font=font, fill=MAINT_GREY)
         realms = []
 
+    label_size = FONT_SIZE
+    for row in realms[:3]:
+        if len(row) > 3 and row[3]:
+            continue
+        max_count = row[4] if len(row) > 4 else 100
+        text = f"{row[0]}: {row[1] if isinstance(row[1], int) else '?'}/{max_count}"
+        while label_size > 8 and d.textlength(text, font=_load_font(label_size)) > BAR_W:
+            label_size -= 1
+    label_font = _load_font(label_size)
+
     for i, row in enumerate(realms[:3]):
         name, count, stale = row[0], row[1], row[2]
         party = bool(row[3]) if len(row) > 3 else False
@@ -98,7 +108,7 @@ def render_pinata_image(realms, scale=4, maintenance=False, title="Pinata Tracke
             continue
         known = isinstance(count, int)
         label = f"{name}: {count}/{max_count}" if known else f"{name}: ?/{max_count}"
-        d.text((TEXT_X, ty), label, font=font, fill=STALE_TEXT if (stale or not known) else TEXT)
+        d.text((TEXT_X, ty + (FONT_SIZE - label_size) // 2), label, font=label_font, fill=STALE_TEXT if (stale or not known) else TEXT)
         d.rectangle([BAR_X0, by, BAR_X0 + BAR_W - 1, by + BAR_H - 1], fill=TRACK)
         if known and count > 0:
             fill_w = max(1, round(BAR_W * min(count, max_count) / max_count))
