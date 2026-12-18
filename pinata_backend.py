@@ -1960,7 +1960,17 @@ def tracker_png():
                     headers={"Cache-Control": "no-store"})
 
 
-pinata_discord.start({sid: (lambda sid=sid: _realm_snapshot(sid)) for sid in SERVERS}, DEFAULT_SERVER_ID)
+def _all_snapshot():
+    rows = []
+    for sid in list(SERVERS):
+        server_rows, _ = _realm_snapshot(sid)
+        rows.extend(server_rows)
+    return rows, _maintenance
+
+
+_discord_targets = {sid: (lambda sid=sid: _realm_snapshot(sid)) for sid in SERVERS}
+_discord_targets[pinata_discord.ALL_SERVERS_KEY] = _all_snapshot
+pinata_discord.start(_discord_targets)
 
 
 if __name__ == "__main__":
