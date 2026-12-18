@@ -2,6 +2,9 @@ import os
 import json
 import time
 import threading
+import hmac
+import secrets
+import requests
 from flask import Flask, request, jsonify
 
 app = Flask(__name__)
@@ -1808,6 +1811,103 @@ window.addEventListener('load', async () => {
 @app.route("/admin/panel", methods=["GET"])
 def admin_panel():
     return ADMIN_PANEL_HTML, 200, {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store"}
+
+
+LINK_BOT_SECRET = os.environ.get("LINK_BOT_SECRET", "")
+LINK_REQUIRE_MOJANG = os.environ.get("LINK_REQUIRE_MOJANG", "true").lower() != "false"
+LINK_CODE_TTL = 600
+LINK_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+_link_codes = {}
+_link_by_uuid = {}
+_link_cooldown = {}
+_link_lock = threading.Lock()
+
+
+def _link_prune(now):
+    for code in [c for c, v in _link_codes.items() if v["expires"] <= now]:
+        entry = _link_codes.pop(code)
+        if _link_by_uuid.get(entry["uuid"]) == code:
+            del _link_by_uuid[entry["uuid"]]
+    for key in [k for k, t in _link_cooldown.items() if t <= now]:
+        del _link_cooldown[key]
+
+
+def _mojang_has_joined(name, server_hash):
+    try:
+        resp = requests.get(
+            "https://sessionserver.mojang.com/session/minecraft/hasJoined",
+            params={"username": name, "serverId": server_hash},
+            timeout=6,
+        )
+    except requests.RequestException as e:
+        print(f"[Pinata] Mojang session check failed: {e}")
+        return None
+    if resp.status_code != 200:
+        return None
+    try:
+        data = resp.json()
+        raw = str(data["id"])
+        uuid = f"{raw[0:8]}-{raw[8:12]}-{raw[12:16]}-{raw[16:20]}-{raw[20:]}"
+        return uuid, str(data["name"])
+    except (ValueError, KeyError, IndexError):
+        return None
+
+
+@app.route("/link/code", methods=["POST"])
+def link_code():
+    data = request.get_json(silent=True) or {}
+    name = str(data.get("name", "")).strip()
+    server_hash = str(data.get("server_hash", "")).strip()
+    if not name or len(name) > 16:
+        return jsonify({"error": "missing or invalid name"}), 400
+
+    if LINK_REQUIRE_MOJANG:
+        if not server_hash or len(server_hash) > 64:
+            return jsonify({"error": "missing session proof"}), 400
+        verified = _mojang_has_joined(name, server_hash)
+        if verified is None:
+            return jsonify({"error": "could not verify your Minecraft session"}), 401
+        uuid, name = verified
+    else:
+        uuid = str(data.get("uuid", name)).strip().lower()[:40] or name.lower()
+
+    now = time.time()
+    ip = _get_client_ip()
+    with _link_lock:
+        _link_prune(now)
+        if _link_cooldown.get(uuid) or _link_cooldown.get("ip:" + str(ip)):
+            return jsonify({"error": "please wait a few seconds before requesting another code"}), 429
+        _link_cooldown[uuid] = now + 10
+        _link_cooldown["ip:" + str(ip)] = now + 3
+        old = _link_by_uuid.pop(uuid, None)
+        if old:
+            _link_codes.pop(old, None)
+        code = "".join(secrets.choice(LINK_ALPHABET) for _ in range(6))
+        while code in _link_codes:
+            code = "".join(secrets.choice(LINK_ALPHABET) for _ in range(6))
+        _link_codes[code] = {"uuid": uuid, "name": name, "expires": now + LINK_CODE_TTL}
+        _link_by_uuid[uuid] = code
+    print(f"[Pinata] Issued link code for {name} ({uuid})")
+    return jsonify({"ok": True, "code": code, "name": name, "expires_in": LINK_CODE_TTL})
+
+
+@app.route("/link/verify", methods=["POST"])
+def link_verify():
+    supplied = request.headers.get("X-Link-Secret", "")
+    if not LINK_BOT_SECRET or not hmac.compare_digest(supplied, LINK_BOT_SECRET):
+        return jsonify({"error": "unauthorized"}), 401
+    data = request.get_json(silent=True) or {}
+    code = str(data.get("code", "")).strip().upper()
+    now = time.time()
+    with _link_lock:
+        _link_prune(now)
+        entry = _link_codes.pop(code, None)
+        if entry:
+            _link_by_uuid.pop(entry["uuid"], None)
+    if not entry:
+        return jsonify({"ok": False, "error": "invalid or expired code"}), 404
+    print(f"[Pinata] Link code used for {entry['name']} ({entry['uuid']}) by discord {data.get('discord_id')}")
+    return jsonify({"ok": True, "uuid": entry["uuid"], "name": entry["name"]})
 
 
 @app.route("/version", methods=["GET"])
