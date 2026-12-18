@@ -148,12 +148,16 @@ def _loop(get_realms, webhook_urls, ids):
             print(f"[PinataDiscord] Update loop error: {e}")
 
 
-def start(snapshots, default_server_id=None):
+ALL_SERVERS_KEY = "all"
+
+
+def start(snapshots):
     targets = {}
     for server_id, get_realms in snapshots.items():
-        urls = _split_urls(os.environ.get(f"PINATA_WEBHOOK_URLS_{server_id.upper()}", ""))
-        if not urls and server_id == default_server_id:
+        if server_id == ALL_SERVERS_KEY:
             urls = WEBHOOK_URLS
+        else:
+            urls = _split_urls(os.environ.get(f"PINATA_WEBHOOK_URLS_{server_id.upper()}", ""))
         if urls:
             targets[server_id] = (get_realms, urls)
     if not targets:
