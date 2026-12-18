@@ -41,7 +41,38 @@ def _load_font(size=FONT_SIZE):
                 return ImageFont.truetype(path, size)
             except OSError:
                 continue
-    return ImageFont.load_default()
+    try:
+        return ImageFont.load_default(size)
+    except TypeError:
+        return ImageFont.load_default()
+
+
+TRACKING = 0.5
+SMALL_CAP_SCALE = 0.8
+
+
+def _runs(text, size):
+    big = _load_font(size)
+    small = _load_font(max(6, round(size * SMALL_CAP_SCALE)))
+    for ch in text:
+        if ch.islower():
+            yield ch.upper(), small
+        else:
+            yield ch, big
+
+
+def text_width(text, size):
+    total = sum(font.getlength(ch) + TRACKING for ch, font in _runs(text, size))
+    return total - TRACKING if text else 0
+
+
+def draw_text(d, x, y, text, size, fill):
+    baseline = y + _load_font(size).getmetrics()[0]
+    cx = x
+    for ch, font in _runs(text, size):
+        d.text((cx, baseline), ch, font=font, fill=fill, anchor="ls")
+        cx += font.getlength(ch) + TRACKING
+    return cx - x
 
 
 def bar_colour(count, max_count=100):
@@ -71,12 +102,11 @@ def render_pinata_image(realms, scale=4, maintenance=False, title="Pinata Tracke
 
     d.rectangle([3, 3, 170, native_h - 3], outline=BORDER, width=2)
 
-    font = _load_font()
-    d.text((TEXT_X, TITLE_Y), title, font=font, fill=TEXT)
+    draw_text(d, TEXT_X, TITLE_Y, title, FONT_SIZE, TEXT)
 
     if maintenance:
-        d.text((TEXT_X, 33), "Under Maintenance", font=font, fill=MAINT_RED)
-        d.text((TEXT_X, 57), "Check back soon", font=font, fill=MAINT_GREY)
+        draw_text(d, TEXT_X, 33, "Under Maintenance", FONT_SIZE, MAINT_RED)
+        draw_text(d, TEXT_X, 57, "Check back soon", FONT_SIZE, MAINT_GREY)
         realms = []
 
     label_size = FONT_SIZE
@@ -85,9 +115,8 @@ def render_pinata_image(realms, scale=4, maintenance=False, title="Pinata Tracke
             continue
         max_count = row[4] if len(row) > 4 else 100
         text = f"{row[0]}: {row[1] if isinstance(row[1], int) else '?'}/{max_count}"
-        while label_size > 8 and d.textlength(text, font=_load_font(label_size)) > BAR_W:
+        while label_size > 8 and text_width(text, label_size) > BAR_W:
             label_size -= 1
-    label_font = _load_font(label_size)
 
     for i, row in enumerate(realms[:3]):
         name, count, stale = row[0], row[1], row[2]
@@ -96,19 +125,18 @@ def render_pinata_image(realms, scale=4, maintenance=False, title="Pinata Tracke
         ty, by = ROW_TEXT_Y[i], ROW_BAR_Y[i]
         if party:
             prefix, msg = f"{name}: ", "Piñata"
-            pf, size = font, FONT_SIZE
-            while size > 8 and d.textlength(prefix + msg, font=pf) > BAR_W:
+            size = FONT_SIZE
+            while size > 8 and text_width(prefix + msg, size) > BAR_W:
                 size -= 1
-                pf = _load_font(size)
             ty_adj = ty + (FONT_SIZE - size) // 2
-            d.text((TEXT_X, ty_adj), prefix, font=pf, fill=TEXT)
-            d.text((TEXT_X + d.textlength(prefix, font=pf), ty_adj), msg, font=pf, fill=PARTY_PINK)
+            used = draw_text(d, TEXT_X, ty_adj, prefix, size, TEXT)
+            draw_text(d, TEXT_X + used + TRACKING, ty_adj, msg, size, PARTY_PINK)
             for x in range(BAR_W):
                 d.line([(BAR_X0 + x, by), (BAR_X0 + x, by + BAR_H - 1)], fill=_rainbow(x, BAR_W))
             continue
         known = isinstance(count, int)
         label = f"{name}: {count}/{max_count}" if known else f"{name}: ?/{max_count}"
-        d.text((TEXT_X, ty + (FONT_SIZE - label_size) // 2), label, font=label_font, fill=STALE_TEXT if (stale or not known) else TEXT)
+        draw_text(d, TEXT_X, ty + (FONT_SIZE - label_size) // 2, label, label_size, STALE_TEXT if (stale or not known) else TEXT)
         d.rectangle([BAR_X0, by, BAR_X0 + BAR_W - 1, by + BAR_H - 1], fill=TRACK)
         if known and count > 0:
             fill_w = max(1, round(BAR_W * min(count, max_count) / max_count))
