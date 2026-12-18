@@ -29,18 +29,19 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = "/data" if os.path.isdir("/data") else SCRIPT_DIR
 FONT_CANDIDATES = [
     os.environ.get("PINATA_FONT_PATH", ""),
-    os.path.join(SCRIPT_DIR, "minecraft-five.otf"),
-    os.path.join(DATA_DIR, "minecraft-five.otf"),
-    os.path.join(SCRIPT_DIR, "minecraft.ttf"),
-    os.path.join(DATA_DIR, "minecraft.ttf"),
+    os.path.join(SCRIPT_DIR, "Silkscreen-Regular.ttf"),
+    os.path.join(DATA_DIR, "Silkscreen-Regular.ttf"),
+    os.path.join(SCRIPT_DIR, "Jersey10-Regular.ttf"),
+    os.path.join(DATA_DIR, "Jersey10-Regular.ttf"),
     "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
     "/usr/share/fonts/dejavu/DejaVuSansMono-Bold.ttf",
 ]
 BOX_H = 14
-TRACKING = 0.5
-PIXEL_TITLE_SIZE = 8
-PIXEL_LABEL_SIZE = 8
-PIXEL_MIN_SIZE = 5
+TRACKING = float(os.environ.get("PINATA_TEXT_TRACKING", "0.5"))
+FONT_SIZES = {
+    "silkscreen": (10, 10, 6),
+    "jersey": (20, 18, 10),
+}
 FALLBACK_SIZE = 14
 FALLBACK_MIN_SIZE = 8
 
@@ -62,8 +63,6 @@ def _font_path():
     return _font_path_cache[0]
 
 
-def _is_pixel_font():
-    return os.path.basename(_font_path()).lower().startswith("minecraft")
 
 
 def _load_font(size_px):
@@ -77,8 +76,10 @@ def _load_font(size_px):
 
 
 def _sizes():
-    if _is_pixel_font():
-        return PIXEL_TITLE_SIZE, PIXEL_LABEL_SIZE, PIXEL_MIN_SIZE
+    name = os.path.basename(_font_path()).lower()
+    for prefix, sizes in FONT_SIZES.items():
+        if name.startswith(prefix):
+            return sizes
     return FALLBACK_SIZE, FALLBACK_SIZE, FALLBACK_MIN_SIZE
 
 
@@ -162,7 +163,7 @@ def render_pinata_image(realms, scale=4, maintenance=False, title="Pinata Tracke
         max_count = row[4] if len(row) > 4 else 100
         ty, by = ROW_TEXT_Y[i], ROW_BAR_Y[i]
         if party:
-            prefix, msg = f"{name}: ", "Pinata" if _is_pixel_font() else "Pi\u00f1ata"
+            prefix, msg = f"{name}: ", "Pi\u00f1ata"
             size = fit_size(prefix + msg, BAR_W, label_start, minimum, scale)
             texts.append((TEXT_X, ty, [(prefix, TEXT), (msg, PARTY_PINK)], size))
             for x in range(BAR_W):
