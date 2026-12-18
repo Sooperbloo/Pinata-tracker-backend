@@ -911,10 +911,10 @@ def admin_servers_add():
         r = str(r).strip()
         if r and ":" not in r and len(r) <= 32 and r not in realms:
             realms.append(r)
-    if not realms:
-        return jsonify({"error": "provide at least one realm name (no colons)"}), 400
-
     name = str(data.get("name") or server_id).strip()[:40]
+    if not realms:
+        fallback = name.replace(":", "")[:32].strip() or server_id
+        realms = [fallback]
     with _lock:
         SERVERS[server_id] = {"name": name, "realms": realms, "max": max_count}
         _register_server_keys(server_id)
@@ -1248,308 +1248,502 @@ def keys_unlock_status():
     return jsonify({"unlocked": False})
 
 
-ADMIN_PANEL_HTML = """<!DOCTYPE html>
-<html>
+ADMIN_PANEL_HTML = r"""<!DOCTYPE html>
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
 <title>Pinata Tracker Admin</title>
 <style>
+  :root {
+    --bg: #0e0f13; --panel: #171920; --panel2: #1e212a; --line: #2a2d38;
+    --text: #eceef4; --muted: #8b90a0; --accent: #6c7bff; --accent2: #5563e8;
+    --good: #3ddc84; --warn: #ffc247; --bad: #ff5c6c;
+  }
   * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
   body {
-    font-family: -apple-system, system-ui, sans-serif;
-    background: #101014; color: #e8e8ea;
-    margin: 0; padding: 16px 16px 60px;
-    max-width: 480px; margin-left: auto; margin-right: auto;
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   }
-  h1 { font-size: 20px; margin: 0 0 4px; }
-  h2 { font-size: 15px; color: #b0b3f8; margin: 28px 0 10px; border-bottom: 1px solid #2b2d31; padding-bottom: 6px; }
-  .sub { color: #888; font-size: 13px; margin-bottom: 20px; }
-  input {
-    width: 100%; padding: 12px; margin-bottom: 8px;
-    background: #1c1c22; border: 1px solid #33333b; border-radius: 8px;
-    color: #e8e8ea; font-size: 15px;
+  .wrap { max-width: 920px; margin: 0 auto; padding: 18px 16px 90px; }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+  h1 { font-size: 21px; margin: 0; letter-spacing: -0.2px; }
+  h1 span { color: var(--accent); }
+  .chips { display: flex; gap: 8px; flex-wrap: wrap; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 7px; padding: 6px 11px;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 999px; font-size: 13px; color: var(--muted);
   }
-  button {
-    width: 100%; padding: 13px; margin-bottom: 8px;
-    background: #5865F2; border: none; border-radius: 8px;
-    color: white; font-size: 15px; font-weight: 600;
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .dot.good { background: var(--good); box-shadow: 0 0 8px var(--good); }
+  .dot.bad { background: var(--bad); box-shadow: 0 0 8px var(--bad); }
+  .keybar { display: flex; gap: 8px; margin-bottom: 16px; }
+  .keybar input { flex: 1; }
+  nav { display: flex; gap: 4px; padding: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; margin-bottom: 18px; overflow-x: auto; }
+  nav button {
+    flex: 1; min-width: 84px; padding: 10px 12px; background: transparent; color: var(--muted);
+    border: 0; border-radius: 9px; font-weight: 600; font-size: 14px; cursor: pointer;
   }
-  button:active { background: #4752c4; }
-  button.danger { background: #ED4245; }
-  button.danger:active { background: #c53537; }
-  button.secondary { background: #2b2d31; }
-  button.secondary:active { background: #35373c; }
-  .row { display: flex; gap: 8px; }
-  .row button { margin-bottom: 8px; }
+  nav button.active { background: var(--accent); color: #fff; }
+  section { display: none; }
+  section.active { display: block; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 16px; margin-bottom: 14px; }
+  .card h2 { font-size: 15px; margin: 0 0 4px; }
+  .card p.hint { margin: 0 0 12px; color: var(--muted); font-size: 13px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
+  .grid .card { margin-bottom: 0; }
+  label { display: block; font-size: 12px; color: var(--muted); margin: 10px 0 5px; text-transform: uppercase; letter-spacing: .5px; }
+  input, select {
+    width: 100%; padding: 11px 12px; background: var(--panel2); color: var(--text);
+    border: 1px solid var(--line); border-radius: 9px; font-size: 15px; outline: none;
+  }
+  input:focus, select:focus { border-color: var(--accent); }
+  .btn {
+    padding: 11px 16px; background: var(--accent); color: #fff; border: 0; border-radius: 9px;
+    font-size: 14px; font-weight: 600; cursor: pointer; white-space: nowrap;
+  }
+  .btn:active { background: var(--accent2); }
+  .btn.ghost { background: var(--panel2); border: 1px solid var(--line); color: var(--text); }
+  .btn.danger { background: transparent; border: 1px solid var(--bad); color: var(--bad); }
+  .btn.small { padding: 6px 10px; font-size: 12px; }
+  .btn:disabled { opacity: .5; cursor: default; }
+  .row { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+  .row > * { flex: 1; }
+  .row.tight > * { flex: 0 0 auto; }
+  .split { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .meter { height: 10px; background: var(--panel2); border-radius: 99px; overflow: hidden; margin: 10px 0 6px; }
+  .meter > i { display: block; height: 100%; background: var(--good); border-radius: 99px; transition: width .4s; }
+  .meter > i.warn { background: var(--warn); }
+  .meter > i.bad { background: var(--bad); }
+  .big { font-size: 30px; font-weight: 700; letter-spacing: -1px; }
+  .big small { font-size: 15px; color: var(--muted); font-weight: 500; letter-spacing: 0; }
+  .muted { color: var(--muted); font-size: 13px; }
+  .tag { font-size: 11px; padding: 2px 8px; border-radius: 99px; background: var(--panel2); color: var(--muted); margin-left: 6px; vertical-align: middle; }
+  .tag.good { color: var(--good); } .tag.bad { color: var(--bad); }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th { text-align: left; color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .5px; padding: 8px 6px; border-bottom: 1px solid var(--line); }
+  td { padding: 9px 6px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+  tr:last-child td { border-bottom: 0; }
+  td.num, th.num { text-align: right; }
+  code { font: 12px ui-monospace, Menlo, Consolas, monospace; color: var(--muted); }
+  .seg { display: flex; background: var(--panel2); border: 1px solid var(--line); border-radius: 9px; padding: 3px; gap: 3px; }
+  .seg button { flex: 1; padding: 8px; background: transparent; color: var(--muted); border: 0; border-radius: 7px; font-weight: 600; cursor: pointer; }
+  .seg button.active { background: var(--accent); color: #fff; }
+  details { margin-top: 4px; }
+  summary { cursor: pointer; color: var(--muted); font-size: 13px; padding: 6px 0; }
   pre {
-    background: #1c1c22; border: 1px solid #33333b; border-radius: 8px;
-    padding: 12px; font-size: 12px; white-space: pre-wrap; word-break: break-word;
-    max-height: 260px; overflow-y: auto;
+    margin: 8px 0 0; padding: 12px; background: var(--panel2); border: 1px solid var(--line); border-radius: 9px;
+    font: 12px ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap; word-break: break-word; max-height: 300px; overflow: auto;
   }
-  .status { padding: 10px; border-radius: 8px; background: #1c1c22; font-size: 13px; margin-bottom: 8px; }
-  .status.on { border-left: 4px solid #ED4245; }
-  .status.off { border-left: 4px solid #57F287; }
+  #toast {
+    position: fixed; left: 50%; bottom: 22px; transform: translate(-50%, 30px); opacity: 0; pointer-events: none;
+    background: var(--panel2); border: 1px solid var(--line); border-left: 4px solid var(--good);
+    padding: 11px 16px; border-radius: 10px; max-width: 92vw; font-size: 14px; transition: .25s; z-index: 10;
+  }
+  #toast.show { transform: translate(-50%, 0); opacity: 1; }
+  #toast.err { border-left-color: var(--bad); }
+  .empty { color: var(--muted); text-align: center; padding: 18px 0; font-size: 14px; }
 </style>
 </head>
 <body>
+<div class="wrap">
+  <header>
+    <h1><span>●</span> Pinata Tracker Admin</h1>
+    <div class="chips">
+      <div class="chip"><i class="dot" id="maintDot"></i><span id="maintText">Loading</span></div>
+      <div class="chip" id="verChip">v?</div>
+    </div>
+  </header>
 
-<h1>Pinata Tracker Admin</h1>
-<div class="sub">Enter your admin key once — it's saved on this device only.</div>
+  <div class="keybar">
+    <input id="adminKey" type="password" placeholder="Admin key" autocomplete="off">
+    <button class="btn ghost" onclick="reloadAll()">Connect</button>
+  </div>
 
-<input id="adminKey" type="password" placeholder="Admin key" autocomplete="off">
+  <nav id="tabs">
+    <button data-tab="overview" class="active">Overview</button>
+    <button data-tab="servers">Servers</button>
+    <button data-tab="keys">Keys</button>
+    <button data-tab="tools">Tools</button>
+  </nav>
 
-<div id="statusBox" class="status">Loading status...</div>
+  <section id="overview" class="active">
+    <div id="liveGrid" class="grid"></div>
+    <div class="card" style="margin-top:14px">
+      <h2>Maintenance mode</h2>
+      <p class="hint">Resets every count to 0 and shows players the maintenance banner. Disabling restores live counts.</p>
+      <div class="row tight">
+        <button class="btn danger" id="maintOn" onclick="maintenance(true)">Enable maintenance</button>
+        <button class="btn ghost" id="maintOff" onclick="maintenance(false)">Disable maintenance</button>
+      </div>
+    </div>
+  </section>
 
-<h2>Maintenance</h2>
-<button onclick="maintenance(true)">Enable Maintenance</button>
-<button class="secondary" onclick="maintenance(false)">Disable (restore counts)</button>
+  <section id="servers">
+    <div id="serverCards" class="grid"></div>
+    <div class="card" style="margin-top:14px">
+      <h2>Add a server</h2>
+      <p class="hint">The server id must match the add-on's id (lowercase, e.g. <code>cryomc</code>).</p>
+      <div class="split">
+        <div><label>Server id</label><input id="newId" placeholder="cryomc"></div>
+        <div><label>Display name</label><input id="newName" placeholder="CryoMC"></div>
+      </div>
+      <label>Max pinata count</label>
+      <input id="newMax" type="number" min="1" value="100">
+      <div class="row"><button class="btn" onclick="addServer()">Add server</button></div>
+    </div>
+  </section>
 
-<h2>Key Management Unlock</h2>
-<input id="unlockTarget" placeholder="Player name (blank = everyone)">
-<input id="unlockDuration" type="number" placeholder="Minutes (default 15)" value="15">
-<div class="row">
-  <button onclick="unlock()">Unlock</button>
-  <button class="danger" onclick="lock()">Lock</button>
+  <section id="keys">
+    <div class="grid">
+      <div class="card">
+        <h2>Issue a key</h2>
+        <p class="hint">Creates a personal report key for a player.</p>
+        <input id="issuePlayer" placeholder="Player name">
+        <div class="row"><button class="btn" onclick="issueKey()">Issue key</button></div>
+      </div>
+      <div class="card">
+        <h2>Key management unlock</h2>
+        <p class="hint">Lets a player manage their own key for a while. Leave the name blank for everyone.</p>
+        <input id="unlockPlayer" placeholder="Player name (blank = everyone)">
+        <label>Minutes</label>
+        <input id="unlockMinutes" type="number" min="1" value="15">
+        <div class="row tight">
+          <button class="btn" onclick="unlock()">Unlock</button>
+          <button class="btn ghost" onclick="lock()">Lock</button>
+        </div>
+      </div>
+    </div>
+    <div class="card" style="margin-top:14px">
+      <h2>All keys <span class="tag" id="keyCount">0</span></h2>
+      <input id="keyFilter" placeholder="Search players or keys" oninput="renderKeys()" style="margin:10px 0">
+      <div id="keyTable"></div>
+    </div>
+  </section>
+
+  <section id="tools">
+    <div class="grid">
+      <div class="card">
+        <h2>Test ping</h2>
+        <p class="hint">Shows a fake count for a short time so you can test alerts.</p>
+        <label>Server</label>
+        <select id="testRealm"></select>
+        <div class="split">
+          <div><label>Count</label><input id="testCount" type="number" min="0" value="90"></div>
+          <div><label>Seconds</label><input id="testSeconds" type="number" min="1" max="120" value="10"></div>
+        </div>
+        <div class="row tight">
+          <button class="btn" onclick="testCount()">Run test</button>
+          <button class="btn ghost" onclick="api('/admin/test_count','POST',{clear:true},'Test cancelled')">Cancel</button>
+        </div>
+      </div>
+      <div class="card">
+        <h2>Clear party state</h2>
+        <p class="hint">Use if a party shows as active when it is not.</p>
+        <label>Server</label>
+        <select id="clearRealm"></select>
+        <div class="row"><button class="btn danger" onclick="clearParty()">Clear</button></div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:14px">
+      <h2>Reporter coverage</h2>
+      <p class="hint">Share of time each server had fresh data.</p>
+      <div class="seg" id="covSeg">
+        <button data-h="1">1 hour</button>
+        <button data-h="24" class="active">24 hours</button>
+        <button data-h="168">7 days</button>
+      </div>
+      <div id="covOut" style="margin-top:10px"></div>
+    </div>
+
+    <div class="card">
+      <h2>Top reporters</h2>
+      <div id="lbOut"></div>
+    </div>
+
+    <div class="card">
+      <h2>Advanced</h2>
+      <div class="row tight">
+        <button class="btn ghost small" onclick="api('/admin/party','GET',null,null,true)">Party state</button>
+        <button class="btn ghost small" onclick="api('/admin/suitecore','GET',null,null,true)">SuiteCore status</button>
+        <button class="btn ghost small" onclick="api('/admin/suitecore/only','POST',{enabled:true},'SuiteCore only: on')">SuiteCore only: on</button>
+        <button class="btn ghost small" onclick="api('/admin/suitecore/only','POST',{enabled:false},'SuiteCore only: off')">SuiteCore only: off</button>
+      </div>
+      <details open id="rawBox" style="display:none"><summary>Response</summary><pre id="raw"></pre></details>
+    </div>
+  </section>
 </div>
-
-<h2>Keys</h2>
-<button class="secondary" onclick="listKeys()">List All Keys</button>
-<input id="lookupTarget" placeholder="Player name or key to look up">
-<button class="secondary" onclick="lookupKey()">Look Up</button>
-<input id="revokeTarget" placeholder="Player name to revoke">
-<button class="danger" onclick="revokeKey()">Revoke</button>
-
-<h2>Servers</h2>
-<select id="serverSelect" onchange="fillServerFields()" style="width:100%;padding:12px;margin-bottom:8px;background:#1c1c22;border:1px solid #33333b;border-radius:8px;color:#e8e8ea;font-size:15px;"></select>
-<input id="serverName" placeholder="Display name">
-<input id="serverMax" type="number" min="1" placeholder="Max pinata count">
-<div id="serverRealms" class="sub"></div>
-<div class="row">
-  <button onclick="saveServer()">Save Changes</button>
-  <button class="danger" onclick="removeServer()">Remove Server</button>
-</div>
-<div class="sub" style="margin-top:14px;">Add a server</div>
-<input id="newServerId" placeholder="Server id (e.g. cryomc)">
-<input id="newServerName" placeholder="Display name (e.g. CryoMC)">
-<input id="newServerRealms" placeholder="Realms, comma separated (e.g. CryoMC)">
-<input id="newServerMax" type="number" min="1" placeholder="Max pinata count" value="100">
-<button class="secondary" onclick="addServer()">Add Server</button>
-
-<h2>Test Ping (fake count, temporary)</h2>
-<select id="testRealm" style="width:100%;padding:12px;margin-bottom:8px;background:#1c1c22;border:1px solid #33333b;border-radius:8px;color:#e8e8ea;font-size:15px;">
-  __TEST_OPTIONS__
-</select>
-<div class="row">
-  <input id="testCount" type="number" min="0" placeholder="Count" value="90">
-  <input id="testSeconds" type="number" min="1" max="120" placeholder="Seconds" value="10">
-</div>
-<button onclick="testCount()">Run Test</button>
-<button class="secondary" onclick="clearTest()">Cancel Test</button>
-
-<h2>Leaderboard</h2>
-<button class="secondary" onclick="leaderboard()">Load Leaderboard</button>
-
-<h2>Coverage (% not stale)</h2>
-<div class="row">
-  <button class="secondary" onclick="coverage(1)">Last Hour</button>
-  <button class="secondary" onclick="coverage(24)">Last Day</button>
-  <button class="secondary" onclick="coverage(168)">Last Week</button>
-</div>
-<input id="coverageHours" type="number" placeholder="Custom hours">
-<button class="secondary" onclick="coverageCustom()">Load Custom</button>
-
-<h2>Pinata Debug</h2>
-<div class="row">
-  <button class="secondary" onclick="call('/admin/party', 'GET')">Show Party State</button>
-  <button class="secondary" onclick="call('/admin/suitecore', 'GET')">SuiteCore Status</button>
-</div>
-<div class="row">
-  <button class="secondary" onclick="call('/admin/suitecore/only', 'POST', { enabled: true })">SuiteCore Only: ON</button>
-  <button class="secondary" onclick="call('/admin/suitecore/only', 'POST', { enabled: false })">SuiteCore Only: OFF</button>
-</div>
-<div class="row">
-  <button class="secondary" onclick="clearParty(null)">Clear All</button>
-  __CLEAR_BUTTONS__
-</div>
-
-<h2>Result</h2>
-<pre id="output">Results show up here.</pre>
+<div id="toast"></div>
 
 <script>
-const base = window.location.origin;
+const base = location.origin;
+const $ = id => document.getElementById(id);
+let servers = {};
+let keys = {};
+let covHours = 24;
+
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
 
 function getKey() {
-  return document.getElementById('adminKey').value || localStorage.getItem('pinataAdminKey') || '';
+  return $('adminKey').value || localStorage.getItem('pinataAdminKey') || '';
 }
-document.getElementById('adminKey').addEventListener('input', e => {
-  localStorage.setItem('pinataAdminKey', e.target.value);
-});
-window.addEventListener('load', () => {
-  const saved = localStorage.getItem('pinataAdminKey');
-  if (saved) document.getElementById('adminKey').value = saved;
-  refreshStatus();
-  loadServers();
-});
 
-async function call(path, method, body) {
-  const out = document.getElementById('output');
-  out.textContent = 'Loading...';
+function toast(msg, isErr) {
+  const t = $('toast');
+  t.textContent = msg;
+  t.className = 'show' + (isErr ? ' err' : '');
+  clearTimeout(toast.t);
+  toast.t = setTimeout(() => { t.className = ''; }, 3200);
+}
+
+async function api(path, method, body, okMsg, showRaw) {
   try {
-    const opts = { method, headers: {} };
-    if (method === 'POST') {
+    const opts = { method: method || 'GET', headers: { 'X-Admin-Key': getKey() } };
+    if (opts.method === 'POST') {
       opts.headers['Content-Type'] = 'application/json';
-      opts.headers['X-Admin-Key'] = getKey();
       opts.body = JSON.stringify(body || {});
-    } else {
-      opts.headers['X-Admin-Key'] = getKey();
     }
     const resp = await fetch(base + path, opts);
-    const data = await resp.json();
-    out.textContent = 'HTTP ' + resp.status + '\\n' + JSON.stringify(data, null, 2);
+    const data = await resp.json().catch(() => ({}));
+    if (showRaw) {
+      $('rawBox').style.display = 'block';
+      $('raw').textContent = 'HTTP ' + resp.status + '\n' + JSON.stringify(data, null, 2);
+    }
+    if (!resp.ok) {
+      toast(resp.status === 401 ? 'Wrong or missing admin key' : (data.error || 'Request failed (' + resp.status + ')'), true);
+      return null;
+    }
+    if (okMsg) toast(okMsg);
     return data;
   } catch (e) {
-    out.textContent = 'Error: ' + e;
+    toast('Network error', true);
+    return null;
   }
 }
+
+document.querySelectorAll('#tabs button').forEach(b => b.addEventListener('click', () => showTab(b.dataset.tab)));
+
+function showTab(name) {
+  document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
+  document.querySelectorAll('section').forEach(s => s.classList.toggle('active', s.id === name));
+  history.replaceState(null, '', '#' + name);
+  if (name === 'keys') loadKeys();
+  if (name === 'tools') { loadLeaderboard(); loadCoverage(); }
+}
+
+$('adminKey').addEventListener('input', e => localStorage.setItem('pinataAdminKey', e.target.value));
+
+document.querySelectorAll('#covSeg button').forEach(b => b.addEventListener('click', () => {
+  covHours = parseFloat(b.dataset.h);
+  document.querySelectorAll('#covSeg button').forEach(x => x.classList.toggle('active', x === b));
+  loadCoverage();
+}));
 
 async function refreshStatus() {
   try {
     const m = await (await fetch(base + '/maintenance')).json();
     const v = await (await fetch(base + '/version')).json();
-    const box = document.getElementById('statusBox');
-    box.className = 'status ' + (m.enabled ? 'on' : 'off');
-    box.textContent = 'Maintenance: ' + (m.enabled ? 'ON' : 'off') + '  |  Latest version: ' + v.latest;
+    $('maintDot').className = 'dot ' + (m.enabled ? 'bad' : 'good');
+    $('maintText').textContent = m.enabled ? 'Maintenance on' : 'Live';
+    $('verChip').textContent = 'Latest mod v' + v.latest;
+    $('maintOn').disabled = !!m.enabled;
+    $('maintOff').disabled = !m.enabled;
   } catch (e) {
-    document.getElementById('statusBox').textContent = 'Could not load status';
+    $('maintText').textContent = 'Offline';
   }
 }
 
-let serversCache = {};
+function barClass(pct) { return pct >= 90 ? 'bad' : pct >= 80 ? 'warn' : ''; }
 
 async function loadServers() {
-  try {
-    const resp = await fetch(base + '/admin/servers', { headers: { 'X-Admin-Key': getKey() } });
-    if (!resp.ok) return;
-    const data = await resp.json();
-    serversCache = data.servers || {};
-    const sel = document.getElementById('serverSelect');
-    const current = sel.value;
-    sel.innerHTML = '';
-    Object.keys(serversCache).forEach(id => {
-      const opt = document.createElement('option');
-      opt.value = id;
-      opt.textContent = serversCache[id].name + ' (' + id + ')';
-      sel.appendChild(opt);
-    });
-    if (current && serversCache[current]) sel.value = current;
-    fillServerFields();
-  } catch (e) {}
+  const data = await api('/admin/servers');
+  if (!data) return;
+  servers = data.servers || {};
+  const ids = Object.keys(servers);
+
+  $('serverCards').innerHTML = ids.map(id => {
+    const s = servers[id];
+    return '<div class="card"><h2>' + esc(s.name) + (s.default ? '<span class="tag">default</span>' : '') +
+      '<span class="tag">' + esc(id) + '</span></h2>' +
+      '<label>Display name</label><input id="n_' + esc(id) + '" value="' + esc(s.name) + '">' +
+      '<label>Max pinata count</label><input id="m_' + esc(id) + '" type="number" min="1" value="' + s.max + '">' +
+      '<div class="row tight"><button class="btn" onclick="saveServer(\'' + esc(id) + '\')">Save</button>' +
+      (s.default ? '' : '<button class="btn danger" onclick="removeServer(\'' + esc(id) + '\')">Remove</button>') +
+      '</div></div>';
+  }).join('');
+
+  const unique = ([...ids.map(id => '<option value="' + esc(id + ':' + servers[id].realms[0]) + '">' + esc(servers[id].name) + '</option>')]);
+  const cur = $('testRealm').value;
+  $('testRealm').innerHTML = unique.join('');
+  if (cur) $('testRealm').value = cur;
+  $('clearRealm').innerHTML = '<option value="">All servers</option>' + unique.join('');
+  return ids;
 }
 
-function fillServerFields() {
-  const id = document.getElementById('serverSelect').value;
-  const s = serversCache[id];
-  if (!s) return;
-  document.getElementById('serverName').value = s.name;
-  document.getElementById('serverMax').value = s.max;
-  document.getElementById('serverRealms').textContent = 'Realms: ' + s.realms.join(', ') + (s.default ? '  |  default server' : '');
+async function loadLive() {
+  const ids = Object.keys(servers);
+  if (!ids.length) { $('liveGrid').innerHTML = '<div class="empty">Enter your admin key to load servers.</div>'; return; }
+  const cards = await Promise.all(ids.map(async id => {
+    let c = {};
+    try { c = await (await fetch(base + '/counts?server=' + encodeURIComponent(id))).json(); } catch (e) {}
+    const entries = Object.values(c).filter(x => x && typeof x === 'object');
+    const e = entries[0];
+    const max = servers[id].max;
+    const hasCount = e && typeof e.count === 'number';
+    const count = hasCount ? e.count : '–';
+    const pct = hasCount ? Math.min(100, Math.round(100 * e.count / max)) : 0;
+    const stale = !e || e.stale;
+    return '<div class="card"><h2>' + esc(servers[id].name) +
+      '<span class="tag ' + (stale ? 'bad' : 'good') + '">' + (stale ? 'no live data' : 'live') + '</span></h2>' +
+      '<div class="big">' + count + ' <small>/ ' + max + '</small></div>' +
+      '<div class="meter"><i class="' + barClass(pct) + '" style="width:' + pct + '%"></i></div>' +
+      '<div class="muted">' + (e && e.reporter ? 'Last report by ' + esc(e.reporter) : 'No reports yet') + '</div></div>';
+  }));
+  $('liveGrid').innerHTML = cards.join('');
 }
 
-function saveServer() {
-  const server = document.getElementById('serverSelect').value;
-  const name = document.getElementById('serverName').value.trim();
-  const max = parseInt(document.getElementById('serverMax').value, 10);
-  if (!server || isNaN(max)) return;
-  call('/admin/servers/update', 'POST', { server, name, max }).then(loadServers);
+async function saveServer(id) {
+  const name = $('n_' + id).value.trim();
+  const max = parseInt($('m_' + id).value, 10);
+  if (isNaN(max)) return toast('Enter a max count', true);
+  const d = await api('/admin/servers/update', 'POST', { server: id, name, max }, 'Saved ' + name);
+  if (d) { await loadServers(); loadLive(); }
 }
 
-function addServer() {
-  const server = document.getElementById('newServerId').value.trim();
-  const name = document.getElementById('newServerName').value.trim();
-  const realms = document.getElementById('newServerRealms').value.trim();
-  const max = parseInt(document.getElementById('newServerMax').value, 10);
-  if (!server || !realms || isNaN(max)) return;
-  call('/admin/servers/add', 'POST', { server, name, realms, max }).then(d => {
-    if (d && d.ok) setTimeout(() => location.reload(), 800);
-  });
+async function addServer() {
+  const server = $('newId').value.trim().toLowerCase();
+  const name = $('newName').value.trim();
+  const max = parseInt($('newMax').value, 10);
+  if (!server || isNaN(max)) return toast('Server id and max are required', true);
+  const d = await api('/admin/servers/add', 'POST', { server, name, max }, 'Added ' + (name || server));
+  if (d) {
+    $('newId').value = ''; $('newName').value = '';
+    await loadServers(); loadLive();
+  }
 }
 
-function removeServer() {
-  const server = document.getElementById('serverSelect').value;
-  if (!server || !confirm('Remove server ' + server + '? Its counts are deleted and mods will get errors for it.')) return;
-  call('/admin/servers/remove', 'POST', { server }).then(d => {
-    if (d && d.ok) setTimeout(() => location.reload(), 800);
-  });
+async function removeServer(id) {
+  if (!confirm('Remove ' + servers[id].name + '? Its counts are deleted and mods will get errors for it.')) return;
+  const d = await api('/admin/servers/remove', 'POST', { server: id }, 'Removed ' + id);
+  if (d) { await loadServers(); loadLive(); }
 }
 
-function maintenance(enabled) {
+async function maintenance(enabled) {
   if (enabled && !confirm('Enable maintenance mode? This resets all counts to 0.')) return;
-  call('/admin/maintenance', 'POST', { enabled }).then(refreshStatus);
+  const d = await api('/admin/maintenance', 'POST', { enabled }, enabled ? 'Maintenance enabled' : 'Maintenance disabled');
+  if (d) { refreshStatus(); loadLive(); }
+}
+
+async function loadKeys() {
+  const d = await api('/admin/keys');
+  if (!d) return;
+  keys = d.keys || {};
+  renderKeys();
+}
+
+function renderKeys() {
+  const q = $('keyFilter').value.trim().toLowerCase();
+  const rows = Object.entries(keys)
+    .filter(([k, p]) => !q || p.toLowerCase().includes(q) || k.toLowerCase().includes(q))
+    .sort((a, b) => a[1].localeCompare(b[1]));
+  $('keyCount').textContent = Object.keys(keys).length;
+  $('keyTable').innerHTML = rows.length
+    ? '<table><tr><th>Player</th><th>Key</th><th></th></tr>' + rows.map(([k, p]) =>
+        '<tr><td>' + esc(p) + '</td><td><code>' + esc(k.slice(0, 8)) + '…</code></td><td class="num">' +
+        '<button class="btn danger small" data-k="' + esc(k) + '" data-p="' + esc(p) + '" onclick="revokeKey(this)">Revoke</button></td></tr>').join('') + '</table>'
+    : '<div class="empty">No keys found.</div>';
+}
+
+async function issueKey() {
+  const player = $('issuePlayer').value.trim();
+  if (!player) return toast('Enter a player name', true);
+  const d = await api('/admin/keys/add', 'POST', { player });
+  if (!d) return;
+  $('issuePlayer').value = '';
+  try { await navigator.clipboard.writeText(d.key); toast('Key issued for ' + player + ' and copied'); }
+  catch (e) { prompt('Key for ' + player, d.key); }
+  loadKeys();
+}
+
+async function revokeKey(btn) {
+  const key = btn.dataset.k, player = btn.dataset.p;
+  if (!confirm('Revoke this key for ' + player + '?')) return;
+  const d = await api('/admin/keys/revoke', 'POST', { key }, 'Revoked ' + player);
+  if (d) loadKeys();
 }
 
 function unlock() {
-  const player = document.getElementById('unlockTarget').value.trim();
-  const duration = parseFloat(document.getElementById('unlockDuration').value) || 15;
-  const body = player ? { player, duration_minutes: duration } : { scope: 'all', duration_minutes: duration };
-  call('/admin/unlock', 'POST', body);
+  const player = $('unlockPlayer').value.trim();
+  const duration_minutes = parseFloat($('unlockMinutes').value) || 15;
+  api('/admin/unlock', 'POST', player ? { player, duration_minutes } : { scope: 'all', duration_minutes },
+      'Unlocked ' + (player || 'everyone') + ' for ' + duration_minutes + ' min');
 }
 
 function lock() {
-  const player = document.getElementById('unlockTarget').value.trim();
-  const body = player ? { player } : { scope: 'all' };
-  call('/admin/lock', 'POST', body);
-}
-
-function listKeys() {
-  call('/admin/keys', 'GET');
-}
-
-function lookupKey() {
-  const target = document.getElementById('lookupTarget').value.trim();
-  if (!target) return;
-  const param = target.length > 20 ? 'key' : 'player';
-  const out = document.getElementById('output');
-  fetch(base + '/admin/keys/lookup?' + param + '=' + encodeURIComponent(target), {
-    headers: { 'X-Admin-Key': getKey() }
-  }).then(r => r.json()).then(d => out.textContent = JSON.stringify(d, null, 2));
-}
-
-function revokeKey() {
-  const player = document.getElementById('revokeTarget').value.trim();
-  if (!player || !confirm('Revoke key for ' + player + '?')) return;
-  call('/admin/keys/revoke', 'POST', { player });
+  const player = $('unlockPlayer').value.trim();
+  api('/admin/lock', 'POST', player ? { player } : { scope: 'all' }, 'Locked ' + (player || 'everyone'));
 }
 
 function testCount() {
-  const realm = document.getElementById('testRealm').value;
-  const count = parseInt(document.getElementById('testCount').value, 10);
-  const duration_seconds = parseFloat(document.getElementById('testSeconds').value) || 10;
-  if (isNaN(count) || count < 0) return;
-  call('/admin/test_count', 'POST', { realm, count, duration_seconds });
+  const realm = $('testRealm').value;
+  const count = parseInt($('testCount').value, 10);
+  const duration_seconds = parseFloat($('testSeconds').value) || 10;
+  if (!realm || isNaN(count) || count < 0) return toast('Enter a valid count', true);
+  api('/admin/test_count', 'POST', { realm, count, duration_seconds }, 'Test ping running for ' + duration_seconds + 's');
 }
 
-function clearTest() {
-  call('/admin/test_count', 'POST', { clear: true });
+async function clearParty() {
+  const realm = $('clearRealm').value;
+  const d = await api('/admin/party/clear', 'POST', realm ? { realm } : {}, 'Party state cleared');
 }
 
-function leaderboard() {
-  call('/admin/leaderboard', 'GET');
+async function loadCoverage() {
+  const d = await api('/admin/coverage?hours=' + covHours);
+  if (!d) return;
+  const cov = d.coverage_combined || d.coverage || {};
+  const own = d.coverage_uncombined || {};
+  const rows = Object.keys(cov).map(k => {
+    const sid = k.split(':')[0];
+    const name = servers[sid] ? servers[sid].name : k;
+    const fmt = v => v === null || v === undefined ? '–' : v + '%';
+    return '<tr><td>' + esc(name) + '</td><td class="num">' + fmt(cov[k]) + '</td><td class="num">' + fmt(own[k]) + '</td></tr>';
+  });
+  $('covOut').innerHTML = rows.length
+    ? '<table><tr><th>Server</th><th class="num">Combined</th><th class="num">Players only</th></tr>' + rows.join('') + '</table>' +
+      '<div class="muted" style="margin-top:8px">' + d.samples + ' samples</div>'
+    : '<div class="empty">No data yet.</div>';
 }
 
-function coverage(hours) {
-  call('/admin/coverage?hours=' + hours, 'GET');
+async function loadLeaderboard() {
+  const d = await api('/admin/leaderboard');
+  if (!d) return;
+  const lb = (d.leaderboard || []).slice(0, 15);
+  $('lbOut').innerHTML = lb.length
+    ? '<table><tr><th>#</th><th>Player</th><th class="num">Reports</th></tr>' + lb.map((r, i) =>
+        '<tr><td>' + (i + 1) + '</td><td>' + esc(r.player) + '</td><td class="num">' + r.reports + '</td></tr>').join('') + '</table>'
+    : '<div class="empty">No reports yet.</div>';
 }
 
-function clearParty(realm) {
-  call('/admin/party/clear', 'POST', realm ? { realm: realm } : {});
+async function reloadAll() {
+  await refreshStatus();
+  if (!getKey()) { servers = {}; loadLive(); return; }
+  await loadServers();
+  loadLive();
 }
 
-function coverageCustom() {
-  const hours = parseFloat(document.getElementById('coverageHours').value);
-  if (!hours || hours <= 0) return;
-  coverage(hours);
-}
+window.addEventListener('load', async () => {
+  const saved = localStorage.getItem('pinataAdminKey');
+  if (saved) $('adminKey').value = saved;
+  await reloadAll();
+  const tab = location.hash.slice(1);
+  if (['overview', 'servers', 'keys', 'tools'].includes(tab)) showTab(tab);
+  setInterval(() => { if ($('overview').classList.contains('active')) { refreshStatus(); loadLive(); } }, 10000);
+});
 </script>
 </body>
 </html>
@@ -1558,19 +1752,7 @@ function coverageCustom() {
 
 @app.route("/admin/panel", methods=["GET"])
 def admin_panel():
-
-
-    import html as _html
-    options = "".join(
-        f'<option value="{_html.escape(key)}">{_html.escape(SERVERS[_server_of(key)]["name"])} - {_html.escape(_realm_of(key))}</option>'
-        for key in REALMS
-    )
-    buttons = "".join(
-        f'<button class="secondary" onclick="clearParty(\'{_html.escape(key)}\')">Clear {_html.escape(_realm_of(key))}</button>'
-        for key in REALMS
-    )
-    page = ADMIN_PANEL_HTML.replace("__TEST_OPTIONS__", options).replace("__CLEAR_BUTTONS__", buttons)
-    return page, 200, {"Content-Type": "text/html"}
+    return ADMIN_PANEL_HTML, 200, {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store"}
 
 
 @app.route("/version", methods=["GET"])
