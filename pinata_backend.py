@@ -69,6 +69,7 @@ def _parse_servers(parsed):
             "realms": realms,
             "max": max_count,
             "poll_seconds": _clamp_poll(cfg.get("poll_seconds", 1)),
+            "enabled": cfg.get("enabled", True) is not False,
             "default_threshold": _level_value(cfg.get("default_threshold"), defaults["default_threshold"], max_count),
             "ping_update_at": _level_value(cfg.get("ping_update_at"), defaults["ping_update_at"], max_count),
             "ping_start_at": _level_value(cfg.get("ping_start_at"), defaults["ping_start_at"], max_count),
@@ -657,6 +658,8 @@ def report():
         print(f"[Pinata] REJECTED (400): {target_error}")
         return jsonify({"error": target_error}), 400
     realm_key = _key(server_id, realm)
+    if not _is_enabled(server_id):
+        return jsonify({"ok": True, "ignored": True, "disabled": True})
     max_count = SERVERS[server_id]["max"]
     if not isinstance(count, int) or isinstance(count, bool) or not (0 <= count <= max_count):
         print(f"[Pinata] REJECTED (400): invalid count {count!r} for {server_id} (max {max_count})")
@@ -715,6 +718,8 @@ def party_report():
     if target_error:
         return jsonify({"error": target_error}), 400
     realm_key = _key(server_id, realm)
+    if not _is_enabled(server_id):
+        return jsonify({"ok": True, "ignored": True, "disabled": True})
     if not client_id or not isinstance(client_id, str):
         return jsonify({"error": "missing client_id"}), 400
     if not mod_version or not isinstance(mod_version, str):
@@ -771,6 +776,11 @@ def party_status():
 
 
 _test_overrides = {}
+
+
+def _is_enabled(server_id):
+    cfg = SERVERS.get(server_id)
+    return bool(cfg) and cfg.get("enabled", True) is not False
 
 
 def _requested_server():
@@ -832,6 +842,8 @@ def counts():
     if server_id is None:
         return jsonify({"error": "unknown server"}), 404
     with _lock:
+        if not _is_enabled(server_id):
+            return jsonify({})
         return jsonify(_counts_for(server_id, now))
 
 
@@ -854,10 +866,11 @@ def state():
             "default_threshold": SERVERS[server_id]["default_threshold"],
             "ping_update_at": SERVERS[server_id]["ping_update_at"],
             "ping_start_at": SERVERS[server_id]["ping_start_at"],
+            "enabled": _is_enabled(server_id),
             "maintenance": _maintenance,
             "unlocked": unlocked,
-            "counts": _counts_for(server_id, now),
-            "party": _party_for(server_id, now),
+            "counts": _counts_for(server_id, now) if _is_enabled(server_id) else {},
+            "party": _party_for(server_id, now) if _is_enabled(server_id) else {},
         }
     return jsonify(body)
 
@@ -911,6 +924,7 @@ def _server_view(server_id, cfg):
         "realms": list(cfg["realms"]),
         "max": cfg["max"],
         "poll_seconds": cfg.get("poll_seconds", 1),
+        "enabled": cfg.get("enabled", True) is not False,
         "default_threshold": cfg["default_threshold"],
         "ping_update_at": cfg["ping_update_at"],
         "ping_start_at": cfg["ping_start_at"],
@@ -961,9 +975,17 @@ def admin_servers_update():
     if level_error:
         return jsonify({"error": level_error}), 400
 
+    new_enabled = None
+    if "enabled" in data:
+        if not isinstance(data.get("enabled"), bool):
+            return jsonify({"error": "enabled must be true or false"}), 400
+        new_enabled = data["enabled"]
+
     clamped = []
     with _lock:
         cfg = SERVERS[server_id]
+        if new_enabled is not None:
+            cfg["enabled"] = new_enabled
         if new_levels:
             cfg.update(new_levels)
         if new_name is not None:
@@ -988,7 +1010,7 @@ def admin_servers_update():
                 _save_state_to_disk()
         _save_servers()
         view = _server_view(server_id, cfg)
-    print(f"[Pinata] ADMIN: updated server {server_id}: name={view['name']!r} max={view['max']} poll={view['poll_seconds']}s default_threshold={view['default_threshold']} ping_update_at={view['ping_update_at']} ping_start_at={view['ping_start_at']} clamped={clamped}")
+    print(f"[Pinata] ADMIN: updated server {server_id}: name={view['name']!r} max={view['max']} poll={view['poll_seconds']}s default_threshold={view['default_threshold']} ping_update_at={view['ping_update_at']} ping_start_at={view['ping_start_at']} enabled={view['enabled']} clamped={clamped}")
     return jsonify({"ok": True, "server": server_id, **view, "clamped_realms": clamped})
 
 
@@ -1029,7 +1051,7 @@ def admin_servers_add():
         realms = [fallback]
     with _lock:
         SERVERS[server_id] = {"name": name, "realms": realms, "max": max_count, "poll_seconds": poll_seconds,
-                              **_default_levels(max_count), **new_levels}
+                              "enabled": True, **_default_levels(max_count), **new_levels}
         _register_server_keys(server_id)
         _save_servers()
         view = _server_view(server_id, SERVERS[server_id])
@@ -1684,7 +1706,8 @@ async function loadServers() {
   $('serverCards').innerHTML = ids.map(id => {
     const s = servers[id];
     return '<div class="card"><h2>' + esc(s.name) + (s.default ? '<span class="tag">default</span>' : '') +
-      '<span class="tag">' + esc(id) + '</span></h2>' +
+      '<span class="tag">' + esc(id) + '</span>' +
+      (s.enabled ? '<span class="tag good">enabled</span>' : '<span class="tag bad">disabled</span>') + '</h2>' +
       '<label>Display name</label><input id="n_' + esc(id) + '" value="' + esc(s.name) + '">' +
       '<label>Max pinata count</label><input id="m_' + esc(id) + '" type="number" min="1" value="' + s.max + '">' +
       '<label>Mods check every (seconds)</label><input id="p_' + esc(id) + '" type="number" min="1" max="60" value="' + s.poll_seconds + '">' +
@@ -1692,6 +1715,7 @@ async function loadServers() {
       '<label>Discord vote party ping at (count)</label><input id="pu_' + esc(id) + '" type="number" min="1" max="' + s.max + '" value="' + s.ping_update_at + '">' +
       '<label>Discord "pinata starting" ping at (count)</label><input id="ps_' + esc(id) + '" type="number" min="1" max="' + s.max + '" value="' + s.ping_start_at + '">' +
       '<div class="row tight"><button class="btn" onclick="saveServer(\'' + esc(id) + '\')">Save</button>' +
+      '<button class="btn' + (s.enabled ? ' danger' : '') + '" onclick="setServerEnabled(\'' + esc(id) + '\', ' + (s.enabled ? 'false' : 'true') + ')">' + (s.enabled ? 'Disable' : 'Enable') + '</button>' +
       (s.default ? '' : '<button class="btn danger" onclick="removeServer(\'' + esc(id) + '\')">Remove</button>') +
       '</div></div>';
   }).join('');
@@ -1735,6 +1759,12 @@ async function saveServer(id) {
   const ping_start_at = parseInt($('ps_' + id).value, 10);
   if (isNaN(max) || isNaN(poll_seconds) || isNaN(default_threshold) || isNaN(ping_update_at) || isNaN(ping_start_at)) return toast('Fill in every number field', true);
   const d = await api('/admin/servers/update', 'POST', { server: id, name, max, poll_seconds, default_threshold, ping_update_at, ping_start_at }, 'Saved ' + name);
+  if (d) { await loadServers(); loadLive(); }
+}
+
+async function setServerEnabled(id, enabled) {
+  if (!enabled && !confirm('Disable ' + servers[id].name + '? It disappears from the mod HUD and the Discord image, and the bot stops pinging for it. You can enable it again at any time.')) return;
+  const d = await api('/admin/servers/update', 'POST', { server: id, enabled }, (enabled ? 'Enabled ' : 'Disabled ') + servers[id].name);
   if (d) { await loadServers(); loadLive(); }
 }
 
@@ -1998,6 +2028,8 @@ from flask import Response
 
 def _realm_snapshot(server_id=None):
     server_id = server_id or DEFAULT_SERVER_ID
+    if not _is_enabled(server_id):
+        return [], True
     max_count = SERVERS[server_id]["max"]
     now = time.time()
     with _lock:
@@ -2029,9 +2061,11 @@ def tracker_png():
 def _all_snapshot():
     rows = []
     for sid in list(SERVERS):
+        if not _is_enabled(sid):
+            continue
         server_rows, _ = _realm_snapshot(sid)
         rows.extend(server_rows)
-    return rows, _maintenance
+    return rows, (_maintenance or not rows)
 
 
 _discord_targets = {sid: (lambda sid=sid: _realm_snapshot(sid)) for sid in SERVERS}
