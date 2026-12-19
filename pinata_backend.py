@@ -642,6 +642,15 @@ def _bind_key(key, uuid, name, discord_id):
         _save_verified_keys()
 
 
+def _can_read_counts(provided_key):
+    if not REQUIRE_VERIFIED:
+        return True
+    secret = request.headers.get("X-Link-Secret", "")
+    if LINK_BOT_SECRET and secret and hmac.compare_digest(secret, LINK_BOT_SECRET):
+        return True
+    return _is_verified(provided_key)
+
+
 def _unverified_response():
     return jsonify({"error": "unverified: link your Minecraft account in Discord, then run /pinatatracker link",
                     "unverified": True}), 403
@@ -908,6 +917,8 @@ def counts():
     server_id = _requested_server()
     if server_id is None:
         return jsonify({"error": "unknown server"}), 404
+    if not _can_read_counts(request.headers.get("X-Api-Key")):
+        return jsonify({})
     with _lock:
         if not _is_enabled(server_id):
             return jsonify({})
@@ -925,9 +936,11 @@ def state():
     if not unlocked:
         expiry = _unlocked_keys.get(provided_key)
         unlocked = bool(expiry and now < expiry)
+    readable = _can_read_counts(provided_key)
     with _lock:
         body = {
             "server": server_id,
+            "unverified": not readable,
             "max": SERVERS[server_id]["max"],
             "poll_seconds": SERVERS[server_id].get("poll_seconds", 1),
             "default_threshold": SERVERS[server_id]["default_threshold"],
@@ -936,8 +949,8 @@ def state():
             "enabled": _is_enabled(server_id),
             "maintenance": _maintenance,
             "unlocked": unlocked,
-            "counts": _counts_for(server_id, now) if _is_enabled(server_id) else {},
-            "party": _party_for(server_id, now) if _is_enabled(server_id) else {},
+            "counts": _counts_for(server_id, now) if (readable and _is_enabled(server_id)) else {},
+            "party": _party_for(server_id, now) if (readable and _is_enabled(server_id)) else {},
         }
     return jsonify(body)
 
