@@ -2,6 +2,7 @@ import os
 import json
 import time
 import threading
+import hashlib
 import hmac
 import secrets
 import requests
@@ -586,6 +587,65 @@ _report_counts = _load_report_counts()
 _unlocked_keys = {}
 _global_unlock_until = 0
 
+REQUIRE_VERIFIED = os.environ.get("REQUIRE_VERIFIED_REPORTERS", "true").lower() != "false"
+VERIFIED_KEYS_PATH = _data_path("VERIFIED_KEYS_PATH", "pinata_verified_keys.json")
+MAX_KEYS_PER_PLAYER = 5
+_verified_lock = threading.Lock()
+
+
+def _key_hash(key):
+    return hashlib.sha256(str(key).encode("utf-8")).hexdigest()
+
+
+def _load_verified_keys():
+    if os.path.exists(VERIFIED_KEYS_PATH):
+        try:
+            with open(VERIFIED_KEYS_PATH) as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                return data
+        except (json.JSONDecodeError, ValueError, OSError) as e:
+            print(f"[Pinata] Failed to load verified keys: {e}")
+    return {}
+
+
+def _save_verified_keys():
+    try:
+        tmp = VERIFIED_KEYS_PATH + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(_verified_keys, f, indent=2)
+        os.replace(tmp, VERIFIED_KEYS_PATH)
+    except OSError as e:
+        print(f"[Pinata] Failed to save verified keys: {e}")
+
+
+_verified_keys = _load_verified_keys()
+
+
+def _is_verified(provided_key):
+    if not REQUIRE_VERIFIED:
+        return True
+    if provided_key and provided_key == REPORT_KEY:
+        return True
+    return bool(provided_key) and _key_hash(provided_key) in _verified_keys
+
+
+def _bind_key(key, uuid, name, discord_id):
+    with _verified_lock:
+        _verified_keys[_key_hash(key)] = {
+            "uuid": uuid, "name": name, "discord_id": str(discord_id or ""), "verified_at": time.time(),
+        }
+        mine = sorted(((h, v) for h, v in _verified_keys.items() if v.get("uuid") == uuid),
+                      key=lambda item: item[1].get("verified_at", 0), reverse=True)
+        for stale_hash, _ in mine[MAX_KEYS_PER_PLAYER:]:
+            _verified_keys.pop(stale_hash, None)
+        _save_verified_keys()
+
+
+def _unverified_response():
+    return jsonify({"error": "unverified: link your Minecraft account in Discord, then run /pinatatracker link",
+                    "unverified": True}), 403
+
 
 def _resolve_key(player=None, key=None):
     if key:
@@ -645,6 +705,10 @@ def report():
         else:
             print(f"[Pinata] REJECTED (401 unauthorized): body={data}")
             return jsonify({"error": "unauthorized"}), 401
+
+    if not _is_verified(provided_key):
+        print(f"[Pinata] REJECTED (403 unverified): player={player!r} client={str(client_id)[:8]}")
+        return _unverified_response()
 
     print(f"[Pinata] Incoming report: key_owner={key_owner!r} realm={realm!r} count={count!r} player={player!r} "
           f"client_id={client_id!r} mod_version={mod_version!r} raw={data}")
@@ -713,6 +777,9 @@ def party_report():
 
     if mod_version in DISABLED_MOD_VERSIONS:
         return jsonify({"error": f"mod version {mod_version} is disabled — please update"}), 403
+
+    if not _is_verified(provided_key):
+        return _unverified_response()
 
     server_id, realm, target_error = _resolve_target(server_id, realm)
     if target_error:
@@ -1602,6 +1669,11 @@ ADMIN_PANEL_HTML = r"""<!DOCTYPE html>
     </div>
 
     <div class="card">
+      <h2>Verified reporters</h2>
+      <div class="muted" id="verOut">Loading...</div>
+    </div>
+
+    <div class="card">
       <h2>Advanced</h2>
       <div class="row tight">
         <button class="btn ghost small" onclick="api('/admin/party','GET',null,null,true)">Party state</button>
@@ -1768,6 +1840,23 @@ async function setServerEnabled(id, enabled) {
   if (d) { await loadServers(); loadLive(); }
 }
 
+async function loadVerified() {
+  const d = await api('/admin/verified', 'GET', null, null, false);
+  const out = $('verOut');
+  if (!d || !d.players) { out.textContent = 'Could not load verified players'; return; }
+  const note = d.required ? 'Counts are only accepted from verified players.' : 'Verification is OFF: counts are accepted from anyone.';
+  if (!d.players.length) { out.innerHTML = esc(note) + '<br>No verified players yet.'; return; }
+  out.innerHTML = esc(note) + '<table style="width:100%;margin-top:8px"><tr><th align="left">Player</th><th align="left">Discord ID</th><th align="left">Linked</th><th></th></tr>' +
+    d.players.map(p => '<tr><td>' + esc(p.name) + '</td><td>' + esc(p.discord_id || '') + '</td><td>' + new Date(p.verified_at * 1000).toLocaleString() +
+      '</td><td><button class="btn danger small" onclick="revokeVerified(\'' + esc(p.uuid) + '\')">Revoke</button></td></tr>').join('') + '</table>';
+}
+
+async function revokeVerified(uuid) {
+  if (!confirm('Revoke this player? Their counts stop being accepted until they link again.')) return;
+  const d = await api('/admin/verified/revoke', 'POST', { uuid }, 'Revoked');
+  if (d) loadVerified();
+}
+
 async function addServer() {
   const server = $('newId').value.trim().toLowerCase();
   const name = $('newName').value.trim();
@@ -1885,9 +1974,10 @@ async function loadLeaderboard() {
 
 async function reloadAll() {
   await refreshStatus();
-  if (!getKey()) { servers = {}; loadLive(); return; }
+  if (!getKey()) { servers = {}; loadLive(); $('verOut').textContent = 'Enter the admin key to see verified players'; return; }
   await loadServers();
   loadLive();
+  loadVerified();
 }
 
 window.addEventListener('load', async () => {
@@ -1954,6 +2044,9 @@ def link_code():
     data = request.get_json(silent=True) or {}
     name = str(data.get("name", "")).strip()
     server_hash = str(data.get("server_hash", "")).strip()
+    api_key = data.get("api_key")
+    if not isinstance(api_key, str) or not (16 <= len(api_key) <= 128):
+        api_key = None
     if not name or len(name) > 16:
         return jsonify({"error": "missing or invalid name"}), 400
 
@@ -1981,7 +2074,7 @@ def link_code():
         code = "".join(secrets.choice(LINK_ALPHABET) for _ in range(6))
         while code in _link_codes:
             code = "".join(secrets.choice(LINK_ALPHABET) for _ in range(6))
-        _link_codes[code] = {"uuid": uuid, "name": name, "expires": now + LINK_CODE_TTL}
+        _link_codes[code] = {"uuid": uuid, "name": name, "api_key": api_key, "expires": now + LINK_CODE_TTL}
         _link_by_uuid[uuid] = code
     print(f"[Pinata] Issued link code for {name} ({uuid})")
     return jsonify({"ok": True, "code": code, "name": name, "expires_in": LINK_CODE_TTL})
@@ -2002,8 +2095,68 @@ def link_verify():
             _link_by_uuid.pop(entry["uuid"], None)
     if not entry:
         return jsonify({"ok": False, "error": "invalid or expired code"}), 404
-    print(f"[Pinata] Link code used for {entry['name']} ({entry['uuid']}) by discord {data.get('discord_id')}")
-    return jsonify({"ok": True, "uuid": entry["uuid"], "name": entry["name"]})
+    if entry.get("api_key"):
+        _bind_key(entry["api_key"], entry["uuid"], entry["name"], data.get("discord_id"))
+    print(f"[Pinata] Link code used for {entry['name']} ({entry['uuid']}) by discord {data.get('discord_id')} "
+          f"key_bound={bool(entry.get('api_key'))}")
+    return jsonify({"ok": True, "uuid": entry["uuid"], "name": entry["name"], "key_bound": bool(entry.get("api_key"))})
+
+
+def _revoke(uuid=None, discord_id=None):
+    removed = 0
+    with _verified_lock:
+        for key_hash, info in list(_verified_keys.items()):
+            if (uuid and info.get("uuid") == uuid) or (discord_id and info.get("discord_id") == str(discord_id)):
+                del _verified_keys[key_hash]
+                removed += 1
+        if removed:
+            _save_verified_keys()
+    return removed
+
+
+@app.route("/link/revoke", methods=["POST"])
+def link_revoke():
+    supplied = request.headers.get("X-Link-Secret", "")
+    if not LINK_BOT_SECRET or not hmac.compare_digest(supplied, LINK_BOT_SECRET):
+        return jsonify({"error": "unauthorized"}), 401
+    data = request.get_json(silent=True) or {}
+    uuid = str(data.get("uuid", "")).strip() or None
+    discord_id = str(data.get("discord_id", "")).strip() or None
+    if not uuid and not discord_id:
+        return jsonify({"error": "uuid or discord_id required"}), 400
+    removed = _revoke(uuid, discord_id)
+    print(f"[Pinata] Revoked {removed} key(s) uuid={uuid} discord={discord_id}")
+    return jsonify({"ok": True, "removed": removed})
+
+
+@app.route("/admin/verified", methods=["GET"])
+def admin_verified():
+    if not _admin_authorized():
+        return jsonify({"error": "unauthorized"}), 401
+    players = {}
+    with _verified_lock:
+        for info in _verified_keys.values():
+            entry = players.setdefault(info.get("uuid"), {
+                "uuid": info.get("uuid"), "name": info.get("name"), "discord_id": info.get("discord_id"),
+                "verified_at": info.get("verified_at", 0), "keys": 0,
+            })
+            entry["keys"] += 1
+            entry["verified_at"] = max(entry["verified_at"], info.get("verified_at", 0))
+    ordered = sorted(players.values(), key=lambda p: str(p.get("name") or "").lower())
+    return jsonify({"required": REQUIRE_VERIFIED, "players": ordered})
+
+
+@app.route("/admin/verified/revoke", methods=["POST"])
+def admin_verified_revoke():
+    if not _admin_authorized():
+        return jsonify({"error": "unauthorized"}), 401
+    data = request.get_json(silent=True) or {}
+    uuid = str(data.get("uuid", "")).strip()
+    if not uuid:
+        return jsonify({"error": "uuid required"}), 400
+    removed = _revoke(uuid=uuid)
+    print(f"[Pinata] ADMIN revoked {removed} key(s) for uuid={uuid}")
+    return jsonify({"ok": True, "removed": removed})
 
 
 @app.route("/version", methods=["GET"])
