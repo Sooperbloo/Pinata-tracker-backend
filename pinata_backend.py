@@ -587,7 +587,34 @@ _report_counts = _load_report_counts()
 _unlocked_keys = {}
 _global_unlock_until = 0
 
-REQUIRE_VERIFIED = os.environ.get("REQUIRE_VERIFIED_REPORTERS", "true").lower() != "false"
+REQUIRE_VERIFIED_DEFAULT = os.environ.get("REQUIRE_VERIFIED_REPORTERS", "true").lower() != "false"
+VERIFY_SETTING_PATH = _data_path("VERIFY_SETTING_PATH", "pinata_verify_setting.json")
+
+
+def _load_verify_setting():
+    try:
+        with open(VERIFY_SETTING_PATH) as f:
+            data = json.load(f)
+        if isinstance(data, dict) and isinstance(data.get("required"), bool):
+            return data["required"]
+    except (OSError, ValueError):
+        pass
+    return REQUIRE_VERIFIED_DEFAULT
+
+
+REQUIRE_VERIFIED = _load_verify_setting()
+
+
+def _set_require_verified(value):
+    global REQUIRE_VERIFIED
+    REQUIRE_VERIFIED = bool(value)
+    try:
+        tmp = VERIFY_SETTING_PATH + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump({"required": REQUIRE_VERIFIED}, f)
+        os.replace(tmp, VERIFY_SETTING_PATH)
+    except OSError as e:
+        print(f"[Pinata] Failed to save verify setting: {e}")
 VERIFIED_KEYS_PATH = _data_path("VERIFIED_KEYS_PATH", "pinata_verified_keys.json")
 MAX_KEYS_PER_PLAYER = 5
 _verified_lock = threading.Lock()
@@ -1857,11 +1884,17 @@ async function loadVerified() {
   const d = await api('/admin/verified', 'GET', null, null, false);
   const out = $('verOut');
   if (!d || !d.players) { out.textContent = 'Could not load verified players'; return; }
-  const note = d.required ? 'Counts are only accepted from verified players.' : 'Verification is OFF: counts are accepted from anyone.';
-  if (!d.players.length) { out.innerHTML = esc(note) + '<br>No verified players yet.'; return; }
-  out.innerHTML = esc(note) + '<table style="width:100%;margin-top:8px"><tr><th align="left">Player</th><th align="left">Discord ID</th><th align="left">Linked</th><th></th></tr>' +
+  const note = d.required ? 'Verification is ON: only linked players can send or see counts.' : 'Verification is OFF: anyone can send and see counts.';
+  const toggle = '<div style="margin:8px 0"><button class="btn small" onclick="setVerifyRequired(' + (!d.required) + ')">' + (d.required ? 'Turn verification off' : 'Turn verification on') + '</button></div>';
+  if (!d.players.length) { out.innerHTML = esc(note) + toggle + 'No verified players yet.'; return; }
+  out.innerHTML = esc(note) + toggle + '<table style="width:100%;margin-top:8px"><tr><th align="left">Player</th><th align="left">Discord ID</th><th align="left">Linked</th><th></th></tr>' +
     d.players.map(p => '<tr><td>' + esc(p.name) + '</td><td>' + esc(p.discord_id || '') + '</td><td>' + new Date(p.verified_at * 1000).toLocaleString() +
       '</td><td><button class="btn danger small" onclick="revokeVerified(\'' + esc(p.uuid) + '\')">Revoke</button></td></tr>').join('') + '</table>';
+}
+
+async function setVerifyRequired(required) {
+  const d = await api('/admin/verified/required', 'POST', { required }, required ? 'Verification on' : 'Verification off');
+  if (d) loadVerified();
 }
 
 async function revokeVerified(uuid) {
@@ -2157,6 +2190,19 @@ def admin_verified():
             entry["verified_at"] = max(entry["verified_at"], info.get("verified_at", 0))
     ordered = sorted(players.values(), key=lambda p: str(p.get("name") or "").lower())
     return jsonify({"required": REQUIRE_VERIFIED, "players": ordered})
+
+
+@app.route("/admin/verified/required", methods=["POST"])
+def admin_verified_required():
+    if not _admin_authorized():
+        return jsonify({"error": "unauthorized"}), 401
+    data = request.get_json(silent=True) or {}
+    value = data.get("required")
+    if not isinstance(value, bool):
+        return jsonify({"error": "required must be true or false"}), 400
+    _set_require_verified(value)
+    print(f"[Pinata] ADMIN set verification required = {value}")
+    return jsonify({"ok": True, "required": REQUIRE_VERIFIED})
 
 
 @app.route("/admin/verified/revoke", methods=["POST"])
